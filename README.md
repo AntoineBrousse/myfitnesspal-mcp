@@ -181,6 +181,7 @@ Then use the same `--from 'mfp-mcp[autorefresh]'` form in your client config
 | `fitness_get_exercise` | Read the exercise diary (cardio + strength) |
 | `fitness_get_exercise_entries` | List cardio and strength entries with each section's columns |
 | `fitness_delete_exercise` | Remove an exercise entry by name match (`all_matches` for multi-row sync cleanup) |
+| `fitness_get_steps` | Daily step count synced from the phone (e.g. Health Connect), for one day or a range of up to 31 days |
 | `fitness_get_note` | Read the MyFitnessPal daily diary note (the "Notes" box) for a day |
 | `fitness_log_note` | Write that daily note to MFP (replace, or `append` a new line) |
 | `fitness_log_feel` | Save a subjective "how I feel" note (stored locally, never sent to MFP) |

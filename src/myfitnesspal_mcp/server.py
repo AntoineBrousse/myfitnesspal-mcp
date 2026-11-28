@@ -19,6 +19,7 @@ from . import (
     mfp_client,
     notes,
     refresh,
+    steps,
     sync,
     water,
 )
@@ -595,6 +596,46 @@ async def fitness_get_exercise_entries(
         return {"day": day.isoformat(), "entries": exercise.exercise_entries(doc)}
 
     return await with_session(ctx, op)
+
+
+@mcp.tool(title="Get daily steps", annotations=READS_MFP)
+async def fitness_get_steps(
+    date: str | None = None,
+    start: str | None = None,
+    end: str | None = None,
+    ctx: Context = None,
+) -> dict:
+    """Read the daily step count that the phone syncs to MyFitnessPal (e.g.
+    from Health Connect). Use this to track a daily step goal such as 10,000
+    steps. These are NOT the "Walking" sessions in the exercise diary — use
+    fitness_get_exercise for those.
+
+    date: YYYY-MM-DD for one day (default: today). Returns {date, steps}.
+    start / end: YYYY-MM-DD for a range of at most 31 days, inclusive (end
+    defaults to today; start defaults to 6 days before end). Returns {start,
+    end, days: [{date, steps}]}. Don't combine date with start/end.
+    steps is null for a day with no synced step count — not an error.
+    """
+    if date is not None and (start is not None or end is not None):
+        raise ValueError("pass either date, or start/end for a range, not both")
+    if start is None and end is None:
+        day = parse_day(date)
+
+        def op(store, client):
+            return {"date": day.isoformat(), "steps": steps.daily_steps(client, day)}
+
+        return await with_session(ctx, op)
+
+    start_day, end_day = parse_range(start, end, span_days=6)
+
+    def range_op(store, client):
+        return {
+            "start": start_day.isoformat(),
+            "end": end_day.isoformat(),
+            "days": steps.steps_range(client, start_day, end_day),
+        }
+
+    return await with_session(ctx, range_op)
 
 
 @mcp.tool(title="Delete exercise entry", annotations=CHANGES_MFP)
