@@ -8,6 +8,9 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- `fitness_get_steps` reads the daily step count your phone syncs to
+  MyFitnessPal (e.g. from Health Connect), for one day or a range of up to
+  31 days. A day with no synced steps returns `steps: null`. It only reads.
 - `fitness_get_meal` reads what a saved meal contains: each ingredient as
   MyFitnessPal shows it (quantity and serving included) with its calories
   and macros, plus the meal's totals. It only reads, for shopping lists or
