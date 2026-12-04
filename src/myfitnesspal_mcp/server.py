@@ -42,7 +42,29 @@ class _Server(MCPServer):
             raise ToolError(f"Error executing tool {name}: {exc.__cause__}") from exc
 
 
-mcp = _Server("myfitnesspal", version=__version__)
+SERVER_NAME = "myfitnesspal"
+
+mcp = _Server(SERVER_NAME, version=__version__)
+
+_tool_registrations: list[tuple[Callable[..., Any], dict[str, Any]]] = []
+
+
+def tool(**options: Any) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
+    def register(fn: Callable[..., Any]) -> Callable[..., Any]:
+        _tool_registrations.append((fn, options))
+        return mcp.tool(**options)(fn)
+
+    return register
+
+
+def create_server(**server_options: Any) -> _Server:
+    """Builds another server with the same tools, for options such as OAuth that
+    only the HTTP transport uses; stdio keeps the module-level ``mcp``."""
+    server = _Server(SERVER_NAME, version=__version__, **server_options)
+    for fn, options in _tool_registrations:
+        server.tool(**options)(fn)
+    return server
+
 
 READS_MFP = ToolAnnotations(readOnlyHint=True, openWorldHint=True)
 READS_LOCAL = ToolAnnotations(readOnlyHint=True, openWorldHint=False)
@@ -141,7 +163,7 @@ async def add_with_session(ctx: Context, op: Callable[[Store, Any], Any]) -> dic
         raise
 
 
-@mcp.tool(title="Get day summary", annotations=READS_MFP)
+@tool(title="Get day summary", annotations=READS_MFP)
 async def fitness_get_day(date: str | None = None, ctx: Context = None) -> dict:
     """Nutrition summary, diary entries, the MyFitnessPal daily note, and the
     local feel note for a day.
@@ -162,7 +184,7 @@ async def fitness_get_day(date: str | None = None, ctx: Context = None) -> dict:
     return await with_session(ctx, op)
 
 
-@mcp.tool(title="Search foods", annotations=READS_MFP)
+@tool(title="Search foods", annotations=READS_MFP)
 async def fitness_search_food(
     query: str, limit: int = 5, with_macros: bool = True, ctx: Context = None
 ) -> dict:
@@ -181,7 +203,7 @@ async def fitness_search_food(
     return await with_session(ctx, op)
 
 
-@mcp.tool(title="Draft food entry", annotations=READS_MFP)
+@tool(title="Draft food entry", annotations=READS_MFP)
 async def fitness_draft_food(
     query: str,
     quantity: float = 1.0,
@@ -238,7 +260,7 @@ async def fitness_draft_food(
     return await with_session(ctx, op)
 
 
-@mcp.tool(title="Log food", annotations=ADDS_TO_MFP)
+@tool(title="Log food", annotations=ADDS_TO_MFP)
 async def fitness_log_food(
     query: str | None = None,
     meal: str | None = None,
@@ -325,7 +347,7 @@ async def fitness_log_food(
     }
 
 
-@mcp.tool(title="List saved meals", annotations=READS_MFP)
+@tool(title="List saved meals", annotations=READS_MFP)
 async def fitness_list_meals(ctx: Context = None) -> dict:
     """List the user's saved MyFitnessPal meals ("My Meals"): each has a name,
     food_id, and weight_id. Log one with fitness_log_meal."""
@@ -336,7 +358,7 @@ async def fitness_list_meals(ctx: Context = None) -> dict:
     return await with_session(ctx, op)
 
 
-@mcp.tool(title="Get saved meal", annotations=READS_MFP)
+@tool(title="Get saved meal", annotations=READS_MFP)
 async def fitness_get_meal(name: str, ctx: Context = None) -> dict:
     """What one of the user's saved MyFitnessPal meals ("My Meals") contains:
     use it for a shopping list or a saved meal's macros. Nothing is logged.
@@ -360,7 +382,7 @@ async def fitness_get_meal(name: str, ctx: Context = None) -> dict:
     return await with_session(ctx, op)
 
 
-@mcp.tool(title="Log saved meal", annotations=ADDS_TO_MFP)
+@tool(title="Log saved meal", annotations=ADDS_TO_MFP)
 async def fitness_log_meal(
     name: str, meal: str = "lunch", date: str | None = None, ctx: Context = None
 ) -> dict:
@@ -398,14 +420,14 @@ async def fitness_log_meal(
     }
 
 
-@mcp.tool(title="List remembered foods", annotations=READS_LOCAL)
+@tool(title="List remembered foods", annotations=READS_LOCAL)
 def fitness_list_food_pins() -> dict:
     """List remembered food choices (query → food and serving) that
     fitness_log_food reuses. Stored locally only."""
     return {"pins": get_store().pins()}
 
 
-@mcp.tool(title="Forget remembered food", annotations=SETS_LOCAL)
+@tool(title="Forget remembered food", annotations=SETS_LOCAL)
 def fitness_clear_food_pin(query: str | None = None, clear_all: bool = False) -> dict:
     """Forget a remembered food choice for `query`, or every choice with
     clear_all=True, so the next log of that query drafts options again."""
@@ -417,7 +439,7 @@ def fitness_clear_food_pin(query: str | None = None, clear_all: bool = False) ->
     return {"cleared": int(store.clear_pin(query))}
 
 
-@mcp.tool(title="Delete food entry", annotations=CHANGES_MFP)
+@tool(title="Delete food entry", annotations=CHANGES_MFP)
 async def fitness_delete_food(
     query: str, meal: str | None = None, date: str | None = None, ctx: Context = None
 ) -> dict:
@@ -442,7 +464,7 @@ async def fitness_delete_food(
     return {"ok": True, **result, **await refresh_after_write(ctx, day)}
 
 
-@mcp.tool(title="Replace food entry", annotations=CHANGES_MFP)
+@tool(title="Replace food entry", annotations=CHANGES_MFP)
 async def fitness_modify_food(
     query: str,
     new_query: str | None = None,
@@ -492,7 +514,7 @@ async def fitness_modify_food(
     return {"ok": True, **result, **await refresh_after_write(ctx, day)}
 
 
-@mcp.tool(title="Complete diary day", annotations=SETS_IN_MFP)
+@tool(title="Complete diary day", annotations=SETS_IN_MFP)
 async def fitness_complete_day(
     complete: bool | None = None, date: str | None = None, ctx: Context = None
 ) -> dict:
@@ -516,7 +538,7 @@ async def fitness_complete_day(
     return {"ok": True, **await with_session(ctx, op)}
 
 
-@mcp.tool(title="Log weight", annotations=SETS_IN_MFP)
+@tool(title="Log weight", annotations=SETS_IN_MFP)
 async def fitness_log_weight(
     weight: float, date: str | None = None, ctx: Context = None
 ) -> dict:
@@ -536,7 +558,7 @@ async def fitness_log_weight(
     return await with_session(ctx, op)
 
 
-@mcp.tool(title="Log water", annotations=CHANGES_MFP)
+@tool(title="Log water", annotations=CHANGES_MFP)
 async def fitness_log_water(
     amount: float,
     unit: str = "cup",
@@ -564,7 +586,7 @@ async def fitness_log_water(
     return await with_session(ctx, op)
 
 
-@mcp.tool(title="Get exercise diary", annotations=READS_MFP)
+@tool(title="Get exercise diary", annotations=READS_MFP)
 async def fitness_get_exercise(date: str | None = None, ctx: Context = None) -> dict:
     """Read the MyFitnessPal exercise diary (cardio + strength) for a day.
 
@@ -578,7 +600,7 @@ async def fitness_get_exercise(date: str | None = None, ctx: Context = None) -> 
     return await with_session(ctx, op)
 
 
-@mcp.tool(title="List exercise entries", annotations=READS_MFP)
+@tool(title="List exercise entries", annotations=READS_MFP)
 async def fitness_get_exercise_entries(
     date: str | None = None, ctx: Context = None
 ) -> dict:
@@ -598,7 +620,7 @@ async def fitness_get_exercise_entries(
     return await with_session(ctx, op)
 
 
-@mcp.tool(title="Get daily steps", annotations=READS_MFP)
+@tool(title="Get daily steps", annotations=READS_MFP)
 async def fitness_get_steps(
     date: str | None = None,
     start: str | None = None,
@@ -638,7 +660,7 @@ async def fitness_get_steps(
     return await with_session(ctx, range_op)
 
 
-@mcp.tool(title="Delete exercise entry", annotations=CHANGES_MFP)
+@tool(title="Delete exercise entry", annotations=CHANGES_MFP)
 async def fitness_delete_exercise(
     query: str,
     date: str | None = None,
@@ -666,7 +688,7 @@ async def fitness_delete_exercise(
     return await with_session(ctx, op)
 
 
-@mcp.tool(title="Get daily note", annotations=READS_MFP)
+@tool(title="Get daily note", annotations=READS_MFP)
 async def fitness_get_note(date: str | None = None, ctx: Context = None) -> dict:
     """Read the MyFitnessPal daily diary note (the free-text 'Notes' box at the
     bottom of the day) straight from your account.
@@ -683,7 +705,7 @@ async def fitness_get_note(date: str | None = None, ctx: Context = None) -> dict
     return await with_session(ctx, op)
 
 
-@mcp.tool(title="Write daily note", annotations=CHANGES_MFP)
+@tool(title="Write daily note", annotations=CHANGES_MFP)
 async def fitness_log_note(
     text: str, date: str | None = None, append: bool = False, ctx: Context = None
 ) -> dict:
@@ -704,7 +726,7 @@ async def fitness_log_note(
     return await with_session(ctx, op)
 
 
-@mcp.tool(title="Save feel note", annotations=SETS_LOCAL)
+@tool(title="Save feel note", annotations=SETS_LOCAL)
 def fitness_log_feel(
     note: str | None = None, rating: int | None = None, date: str | None = None
 ) -> dict:
@@ -717,7 +739,7 @@ def fitness_log_feel(
     return get_store().set_feel(day.isoformat(), note, rating)
 
 
-@mcp.tool(title="Get metric trend", annotations=READS_MFP)
+@tool(title="Get metric trend", annotations=READS_MFP)
 async def fitness_get_trends(
     metric: str, start: str | None = None, end: str | None = None, ctx: Context = None
 ) -> dict:
@@ -740,7 +762,7 @@ async def fitness_get_trends(
     return await with_session(ctx, op)
 
 
-@mcp.tool(title="Export date range", annotations=READS_MFP)
+@tool(title="Export date range", annotations=READS_MFP)
 async def fitness_bulk_export(
     start: str | None = None,
     end: str | None = None,

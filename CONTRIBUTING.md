@@ -63,6 +63,7 @@ To exercise the server against a real account, follow the
 | `src/myfitnesspal_mcp/sync.py` | Gap-fill sync from MFP into the cache |
 | `src/myfitnesspal_mcp/config.py` | Environment variables and file paths |
 | `src/myfitnesspal_mcp/cli.py` | `mfp-mcp` entry point |
+| `src/myfitnesspal_mcp/remote.py`, `oauth.py`, `oauth_login.py`, `oauth_store.py`, `passwords.py`, `oauth_commands.py` | Optional OAuth for remote HTTP deployments |
 | `tests/` | Pytest suite with synthetic HTML/JSON fixtures |
 
 ## Making changes

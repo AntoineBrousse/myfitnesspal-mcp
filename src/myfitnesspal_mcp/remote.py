@@ -1,0 +1,115 @@
+from dataclasses import dataclass
+from pathlib import Path
+from urllib.parse import urlsplit
+
+from mcp.server.auth.settings import (
+    AuthSettings,
+    ClientRegistrationOptions,
+    RevocationOptions,
+)
+from mcp.server.mcpserver import MCPServer
+from mcp.server.transport_security import TransportSecuritySettings
+
+from . import config
+from .oauth import LOGIN_PATH, PasswordOAuthProvider
+from .oauth_login import login_handler
+from .oauth_store import OAuthStore
+from .passwords import LoginThrottle, is_password_hash
+from .server import create_server
+
+MCP_PATH = "/mcp"
+LOOPBACK_HOSTS = ("localhost", "127.0.0.1", "::1")
+
+
+class RemoteConfigError(ValueError):
+    pass
+
+
+@dataclass(frozen=True)
+class RemoteAuth:
+    public_url: str
+    password_hash: str
+    store_path: Path
+    redirect_hosts: frozenset[str]
+
+
+def remote_auth_from_env() -> RemoteAuth | None:
+    """None when neither MFP_PUBLIC_URL nor MFP_AUTH_PASSWORD_HASH is set, which
+    keeps `--http` unauthenticated as before. Setting only one of them is an
+    error rather than a silent fallback to an open server."""
+    public_url = config.public_url()
+    password_hash = config.auth_password_hash()
+    if public_url is None and password_hash is None:
+        return None
+    if public_url is None or password_hash is None:
+        raise RemoteConfigError(
+            "OAuth needs both MFP_PUBLIC_URL and MFP_AUTH_PASSWORD_HASH; "
+            f"missing {'MFP_PUBLIC_URL' if public_url is None else 'MFP_AUTH_PASSWORD_HASH'}"
+        )
+    _check_public_url(public_url)
+    if not is_password_hash(password_hash):
+        raise RemoteConfigError(
+            "MFP_AUTH_PASSWORD_HASH must be the line printed by "
+            "`mfp-mcp hash-password`, not the password itself"
+        )
+    redirect_hosts = config.oauth_redirect_hosts()
+    if not redirect_hosts:
+        raise RemoteConfigError("MFP_OAUTH_REDIRECT_HOSTS lists no hosts")
+    return RemoteAuth(
+        public_url=public_url,
+        password_hash=password_hash,
+        store_path=config.oauth_store_path(),
+        redirect_hosts=redirect_hosts,
+    )
+
+
+def _check_public_url(public_url: str) -> None:
+    parts = urlsplit(public_url)
+    loopback = parts.hostname in LOOPBACK_HOSTS
+    if parts.scheme != "https" and not (parts.scheme == "http" and loopback):
+        raise RemoteConfigError(
+            f"MFP_PUBLIC_URL must start with https:// (got {public_url!r}); "
+            "plain http is only accepted for localhost"
+        )
+    if parts.path or parts.query or parts.fragment or not parts.hostname:
+        raise RemoteConfigError(
+            f"MFP_PUBLIC_URL must be just scheme and host, like "
+            f"https://mfp.example.com (got {public_url!r})"
+        )
+
+
+def build_remote_server(
+    auth: RemoteAuth,
+) -> tuple[MCPServer, TransportSecuritySettings]:
+    """Returns the OAuth-protected server and the transport security settings
+    to run it with."""
+    resource_url = f"{auth.public_url}{MCP_PATH}"
+    provider = PasswordOAuthProvider(
+        OAuthStore(auth.store_path),
+        issuer_url=auth.public_url,
+        resource_url=resource_url,
+        redirect_hosts=auth.redirect_hosts,
+    )
+    server = create_server(
+        auth_server_provider=provider,
+        auth=AuthSettings(
+            issuer_url=auth.public_url,
+            resource_server_url=resource_url,
+            validate_token_resource=True,
+            client_registration_options=ClientRegistrationOptions(enabled=True),
+            revocation_options=RevocationOptions(enabled=True),
+        ),
+    )
+    server.custom_route(LOGIN_PATH, methods=["GET", "POST"])(
+        login_handler(provider, auth.password_hash, LoginThrottle())
+    )
+    public = urlsplit(auth.public_url)
+    security = TransportSecuritySettings(
+        enable_dns_rebinding_protection=True,
+        allowed_hosts=[public.netloc],
+        allowed_origins=[
+            f"{public.scheme}://{public.netloc}",
+            *(f"https://{host}" for host in sorted(auth.redirect_hosts)),
+        ],
+    )
+    return server, security

@@ -248,10 +248,68 @@ mfp-mcp --http --host 127.0.0.1 --port 8484
 
 This serves streamable HTTP at `/mcp`. A session idle for 30 minutes is closed,
 and the client has to reconnect; clients that keep the event stream open aren't
-affected. **There is no built-in authentication —
+affected. **Without the OAuth settings below there is no authentication —
 never expose it to the internet.** Bind to localhost and front it with
 something that authenticates for you: a VPN/tailnet (e.g. `tailscale serve`),
 an authenticating reverse proxy, or an OAuth-aware MCP gateway.
+
+### Remote deployment (Cloud Run) with OAuth
+
+Clients such as claude.ai custom connectors accept only OAuth or no
+authentication. With two environment variables set, `mfp-mcp --http` becomes
+its own OAuth authorization server, protected by a password only you know:
+
+1. The client registers itself (dynamic client registration) and sends you
+   to the server's `/login` page.
+2. You type your password there. The client never sees it.
+3. The server sends the client back with a one-time code (PKCE required),
+   which it trades for an access token (1 hour) and a refresh token
+   (30 days, replaced on every refresh).
+
+Make the password hash, and keep the password itself to yourself:
+
+```bash
+mfp-mcp hash-password      # prompts twice, prints the line for MFP_AUTH_PASSWORD_HASH
+```
+
+| Variable | Purpose | Default |
+| --- | --- | --- |
+| `MFP_PUBLIC_URL` | Public base URL, e.g. `https://mfp-xyz.a.run.app`. It is the OAuth issuer, the MCP endpoint is `<url>/mcp`, and it is the only `Host` accepted. `https` only, except for localhost | – |
+| `MFP_AUTH_PASSWORD_HASH` | Output of `mfp-mcp hash-password` (scrypt, salted). Keep it in a secret store | – |
+| `MFP_OAUTH_STORE` | JSON file of registered clients and token *hashes* | `$MFP_MCP_DATA_DIR/oauth.json` |
+| `MFP_OAUTH_REDIRECT_HOSTS` | Comma-separated hosts clients may redirect to (exact match, https only) | `claude.ai,claude.com` |
+| `PORT` | Listening port when `--port` isn't given | `8484` |
+
+OAuth turns on only when `MFP_PUBLIC_URL` and `MFP_AUTH_PASSWORD_HASH` are
+both set and `--http` is used. Setting only one of them refuses to start.
+In that mode the server binds `0.0.0.0` unless you pass `--host`. stdio, and
+`--http` without these variables, behave exactly as before.
+
+A request to `/mcp` without a valid token gets `401` with a
+`WWW-Authenticate: Bearer ... resource_metadata=...` header pointing to
+`/.well-known/oauth-protected-resource/mcp`. After five wrong passwords the
+login page locks for 30 seconds, and the wait doubles with each further miss,
+up to 15 minutes. `mfp-mcp revoke-tokens` signs every client out, including on
+a server that is already running.
+
+The `Dockerfile` at the repository root builds an image that runs
+`mfp-mcp --http` as a non-root user. Three files need to outlive the
+container, so point them at persistent storage:
+
+- `cookies.json`, the MyFitnessPal session, lives in
+  `$XDG_CONFIG_HOME/myfitnesspal-mcp/`. Set `XDG_CONFIG_HOME` to move it.
+  Connect the account once with `mfp-mcp auth` (or set `MFP_COOKIE` from a
+  secret). The server saves the cookies MFP re-issues back to this file.
+- `oauth.json`, set by `MFP_OAUTH_STORE`. Without it, every restart signs
+  your clients out.
+- `data.db`, the SQLite cache, in `MFP_MCP_DATA_DIR`. Most of it can be
+  rebuilt from MyFitnessPal. Food pins, feel notes and drafts exist only
+  there. SQLite needs file locking, which bucket mounts such as Cloud Storage
+  FUSE don't provide, so keep the database on a real disk or accept losing
+  that local-only data.
+
+Run a single instance: sign-ins in progress and the login lockout are held in
+memory.
 
 ## Configuration
 

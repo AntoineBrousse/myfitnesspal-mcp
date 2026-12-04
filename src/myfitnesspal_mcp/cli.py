@@ -2,6 +2,9 @@ import argparse
 import logging
 import sys
 
+DEFAULT_HOST = "127.0.0.1"
+DEFAULT_PORT = 8484
+
 
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
@@ -11,9 +14,11 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "command",
         nargs="?",
-        choices=["serve", "auth"],
+        choices=["serve", "auth", "hash-password", "revoke-tokens"],
         default="serve",
-        help="serve (default) or auth to connect your MyFitnessPal account",
+        help="serve (default); auth to connect your MyFitnessPal account; "
+        "hash-password to make MFP_AUTH_PASSWORD_HASH for remote OAuth; "
+        "revoke-tokens to sign out every remote OAuth client",
     )
     parser.add_argument(
         "--check",
@@ -32,10 +37,14 @@ def _build_parser() -> argparse.ArgumentParser:
         help="serve over streamable HTTP instead of stdio",
     )
     parser.add_argument(
-        "--host", default="127.0.0.1", help="HTTP bind host (default 127.0.0.1)"
+        "--host",
+        help="HTTP bind host (default 127.0.0.1, or 0.0.0.0 when MFP_PUBLIC_URL "
+        "turns on OAuth)",
     )
     parser.add_argument(
-        "--port", type=int, default=8484, help="HTTP port (default 8484)"
+        "--port",
+        type=int,
+        help="HTTP port (default 8484, or $PORT when MFP_PUBLIC_URL turns on OAuth)",
     )
     return parser
 
@@ -58,12 +67,49 @@ def main() -> None:
             raise SystemExit(run_check())
         raise SystemExit(run_auth_flow(clipboard=args.clipboard))
 
-    from .server import mcp
+    if args.command == "hash-password":
+        from .oauth_commands import run_hash_password
+
+        raise SystemExit(run_hash_password())
+    if args.command == "revoke-tokens":
+        from .oauth_commands import run_revoke_tokens
+
+        raise SystemExit(run_revoke_tokens())
 
     if args.http:
-        mcp.run(transport="streamable-http", host=args.host, port=args.port)
+        _serve_http(args.host, args.port)
     else:
+        from .server import mcp
+
         mcp.run()
+
+
+def _serve_http(host: str | None, port: int | None) -> None:
+    from . import config
+    from .remote import RemoteConfigError, build_remote_server, remote_auth_from_env
+
+    try:
+        remote_auth = remote_auth_from_env()
+    except RemoteConfigError as exc:
+        raise SystemExit(f"mfp-mcp: {exc}") from None
+
+    if remote_auth is None:
+        from .server import mcp
+
+        mcp.run(
+            transport="streamable-http",
+            host=host or DEFAULT_HOST,
+            port=port or DEFAULT_PORT,
+        )
+        return
+
+    server, security = build_remote_server(remote_auth)
+    server.run(
+        transport="streamable-http",
+        host=host or "0.0.0.0",
+        port=port or config.port_env() or DEFAULT_PORT,
+        transport_security=security,
+    )
 
 
 if __name__ == "__main__":

@@ -54,6 +54,12 @@ The package is `src/myfitnesspal_mcp/`. A tool call flows top to bottom:
   `session_persistence.py` saves the cookies MFP re-issues back to
   `cookies.json`, `refresh.py` renews the session in a headless browser, and
   `config.py` reads env vars and paths.
+- Remote OAuth, used only by `--http` when `MFP_PUBLIC_URL` and
+  `MFP_AUTH_PASSWORD_HASH` are set: `remote.py` builds the protected server
+  with `server.create_server`, `oauth.py` is the SDK's authorization server
+  provider, `oauth_login.py` serves the password page, `oauth_store.py` keeps
+  clients and token hashes in JSON, `passwords.py` hashes and throttles
+  passwords, and `oauth_commands.py` runs `hash-password` and `revoke-tokens`.
 - `store.py` is the local SQLite cache, and all SQL lives there. `sync.py`
   gap-fills the cache from MFP.
 
@@ -61,8 +67,8 @@ The package is `src/myfitnesspal_mcp/`. A tool call flows top to bottom:
 
 - **stdout belongs to the MCP protocol.** Under stdio, a `print` anywhere on the
   server path corrupts the stream. Use `logging`, which `cli.py` sends to
-  stderr. `print` is fine only in the `auth` command (`auth_command.py` and
-  `paste.py`).
+  stderr. `print` is fine only in CLI commands that never serve MCP
+  (`auth_command.py`, `paste.py`, and `oauth_commands.py`).
 - **Every MFP call from a tool goes through `with_session` or
   `run_with_refresh`.** They run blocking work in a thread, and on an auth
   failure they refresh the session and retry once. Calling
@@ -107,10 +113,14 @@ warning. Their public surface is:
 
 - Tool names, parameter names, defaults, and the shape of what tools return.
 - CLI commands and flags (`mfp-mcp`, `myfitnesspal-mcp`, `serve`, `auth`,
-  `--check`, `--clipboard`, `--http`, `--host`, `--port`).
+  `hash-password`, `revoke-tokens`, `--check`, `--clipboard`, `--http`,
+  `--host`, `--port`).
 - Environment variables (`MFP_COOKIE`, `MFP_USERNAME`, `MFP_IMPERSONATE`,
-  `MFP_SYNC_DAYS`, `MFP_MCP_DATA_DIR`).
-- Where files live and what's in them (`cookies.json`, the SQLite database).
+  `MFP_SYNC_DAYS`, `MFP_MCP_DATA_DIR`, `MFP_PUBLIC_URL`,
+  `MFP_AUTH_PASSWORD_HASH`, `MFP_OAUTH_STORE`, `MFP_OAUTH_REDIRECT_HOSTS`,
+  and `PORT` in OAuth mode).
+- Where files live and what's in them (`cookies.json`, the SQLite database,
+  `oauth.json`).
 - Supported Python versions and dependency ranges.
 
 Avoid changing any of these. When a change is needed, make it additive: add a

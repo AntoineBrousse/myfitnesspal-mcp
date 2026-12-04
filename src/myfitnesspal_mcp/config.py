@@ -44,3 +44,33 @@ def impersonate() -> str:
 
 def sync_days() -> int:
     return int(os.environ.get("MFP_SYNC_DAYS", "30"))
+
+
+DEFAULT_REDIRECT_HOSTS = ("claude.ai", "claude.com")
+
+
+def public_url() -> str | None:
+    value = os.environ.get("MFP_PUBLIC_URL", "").strip()
+    return value.rstrip("/") or None
+
+
+def auth_password_hash() -> str | None:
+    return os.environ.get("MFP_AUTH_PASSWORD_HASH", "").strip() or None
+
+
+def oauth_store_path() -> Path:
+    override = os.environ.get("MFP_OAUTH_STORE")
+    if override:
+        return Path(override)
+    return data_dir() / "oauth.json"
+
+
+def oauth_redirect_hosts() -> frozenset[str]:
+    raw = os.environ.get("MFP_OAUTH_REDIRECT_HOSTS")
+    hosts = raw.split(",") if raw else DEFAULT_REDIRECT_HOSTS
+    return frozenset(host.strip().lower() for host in hosts if host.strip())
+
+
+def port_env() -> int | None:
+    value = os.environ.get("PORT", "").strip()
+    return int(value) if value else None

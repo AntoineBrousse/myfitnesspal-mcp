@@ -8,6 +8,17 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- Optional OAuth for remote HTTP deployments such as Cloud Run, so the
+  server can be added as a claude.ai custom connector. With
+  `MFP_PUBLIC_URL` and `MFP_AUTH_PASSWORD_HASH` set, `mfp-mcp --http` acts as
+  its own OAuth authorization server: dynamic client registration, a
+  password login page, PKCE, one-hour access tokens, rotating 30-day refresh
+  tokens and revocation, with only token hashes stored on disk
+  (`MFP_OAUTH_STORE`). Redirects are limited to `MFP_OAUTH_REDIRECT_HOSTS`
+  (default `claude.ai,claude.com`), and in this mode the server binds
+  `0.0.0.0` and honours `PORT`. New commands: `mfp-mcp hash-password` and
+  `mfp-mcp revoke-tokens`. A `Dockerfile` is included. Without these
+  variables, stdio and `--http` behave as before.
 - `fitness_get_steps` reads the daily step count your phone syncs to
   MyFitnessPal (e.g. from Health Connect), for one day or a range of up to
   31 days. A day with no synced steps returns `steps: null`. It only reads.
