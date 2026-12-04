@@ -86,6 +86,7 @@ def main() -> None:
 
 def _serve_http(host: str | None, port: int | None) -> None:
     from . import config
+    from .db_backup import backup_from_env, backup_lifespan
     from .remote import RemoteConfigError, build_remote_server, remote_auth_from_env
 
     try:
@@ -93,17 +94,21 @@ def _serve_http(host: str | None, port: int | None) -> None:
     except RemoteConfigError as exc:
         raise SystemExit(f"mfp-mcp: {exc}") from None
 
-    if remote_auth is None:
-        from .server import mcp
+    backup = backup_from_env()
+    server_options = {} if backup is None else {"lifespan": backup_lifespan(backup)}
 
-        mcp.run(
+    if remote_auth is None:
+        from .server import create_server, mcp
+
+        server = create_server(**server_options) if server_options else mcp
+        server.run(
             transport="streamable-http",
             host=host or DEFAULT_HOST,
             port=port or DEFAULT_PORT,
         )
         return
 
-    server, security = build_remote_server(remote_auth)
+    server, security = build_remote_server(remote_auth, **server_options)
     server.run(
         transport="streamable-http",
         host=host or "0.0.0.0",

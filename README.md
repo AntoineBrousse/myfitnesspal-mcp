@@ -279,6 +279,7 @@ mfp-mcp hash-password      # prompts twice, prints the line for MFP_AUTH_PASSWOR
 | `MFP_OAUTH_STORE` | JSON file of registered clients and token *hashes* | `$MFP_MCP_DATA_DIR/oauth.json` |
 | `MFP_OAUTH_REDIRECT_HOSTS` | Comma-separated hosts clients may redirect to (exact match, https only) | `claude.ai,claude.com` |
 | `PORT` | Listening port when `--port` isn't given | `8484` |
+| `MFP_DB_BACKUP_PATH` | Durable copy of `data.db` (restored at startup, saved every 5 min and on shutdown); see below | – |
 
 OAuth turns on only when `MFP_PUBLIC_URL` and `MFP_AUTH_PASSWORD_HASH` are
 both set and `--http` is used. Setting only one of them refuses to start.
@@ -305,8 +306,14 @@ container, so point them at persistent storage:
 - `data.db`, the SQLite cache, in `MFP_MCP_DATA_DIR`. Most of it can be
   rebuilt from MyFitnessPal. Food pins, feel notes and drafts exist only
   there. SQLite needs file locking, which bucket mounts such as Cloud Storage
-  FUSE don't provide, so keep the database on a real disk or accept losing
-  that local-only data.
+  FUSE don't provide, so keep `MFP_MCP_DATA_DIR` on local disk (e.g.
+  `/tmp/mfp-data`) and set `MFP_DB_BACKUP_PATH` to a file on the bucket mount
+  (e.g. `/mnt/mfp/data/data.db`). With it, `--http` restores the database
+  from that copy at startup when there is no local database yet, then saves a
+  consistent snapshot (SQLite backup API, written to a temporary file and
+  renamed) every 5 minutes and on shutdown. Changes in the last minutes before
+  a crash can be lost; a clean Cloud Run shutdown saves them. Without the
+  variable nothing is backed up.
 
 Run a single instance: sign-ins in progress and the login lockout are held in
 memory.

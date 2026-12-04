@@ -30,6 +30,11 @@ def database_path() -> Path:
     return data_dir() / "data.db"
 
 
+def db_backup_path() -> Path | None:
+    value = os.environ.get("MFP_DB_BACKUP_PATH", "").strip()
+    return Path(value) if value else None
+
+
 def cookie_env() -> str | None:
     return os.environ.get("MFP_COOKIE")
 

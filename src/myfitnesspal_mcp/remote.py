@@ -1,5 +1,6 @@
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 from urllib.parse import urlsplit
 
 from mcp.server.auth.settings import (
@@ -79,7 +80,7 @@ def _check_public_url(public_url: str) -> None:
 
 
 def build_remote_server(
-    auth: RemoteAuth,
+    auth: RemoteAuth, **server_options: Any
 ) -> tuple[MCPServer, TransportSecuritySettings]:
     """Returns the OAuth-protected server and the transport security settings
     to run it with."""
@@ -99,6 +100,7 @@ def build_remote_server(
             client_registration_options=ClientRegistrationOptions(enabled=True),
             revocation_options=RevocationOptions(enabled=True),
         ),
+        **server_options,
     )
     server.custom_route(LOGIN_PATH, methods=["GET", "POST"])(
         login_handler(provider, auth.password_hash, LoginThrottle())

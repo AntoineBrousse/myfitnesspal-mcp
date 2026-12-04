@@ -19,6 +19,12 @@ All notable changes to this project are documented here. The format follows
   `0.0.0.0` and honours `PORT`. New commands: `mfp-mcp hash-password` and
   `mfp-mcp revoke-tokens`. A `Dockerfile` is included. Without these
   variables, stdio and `--http` behave as before.
+- `MFP_DB_BACKUP_PATH` keeps the SQLite cache across restarts on hosts with
+  ephemeral disks such as Cloud Run. With it set to a file on durable storage
+  (e.g. a Cloud Storage bucket mount), `mfp-mcp --http` restores `data.db`
+  from that copy at startup when no local database exists, and saves a
+  consistent snapshot there every 5 minutes and on shutdown. Without the
+  variable nothing changes.
 - `fitness_get_steps` reads the daily step count your phone syncs to
   MyFitnessPal (e.g. from Health Connect), for one day or a range of up to
   31 days. A day with no synced steps returns `steps: null`. It only reads.
