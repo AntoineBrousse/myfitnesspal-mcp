@@ -106,9 +106,27 @@ def _poll_window(store: Store, client, days: int | None, today: date) -> None:
         with tolerating_failures(f"sync for {day}"):
             refresh_day(store, client, day)
 
+    _store_weights(store, client, window_start, today)
+    store.mark_synced(today)
+
+
+def _store_weights(store: Store, client, start: date, end: date) -> None:
     with tolerating_failures("weight measurements"):
-        weights = measurements.weight_history(client, window_start, today)
+        weights = measurements.weight_history(client, start, end)
         for day, value in weights.items():
             store.upsert_nutrition(day.isoformat(), weight=value)
 
-    store.mark_synced(today)
+
+def refresh_range(store: Store, client, start: date, end: date) -> None:
+    """Re-read every day from start to end from MyFitnessPal, cached or not,
+    and their weigh-ins: one diary request per day. Unlike `poll`, whose
+    window always ends today and only gap-fills uncached past days, this is
+    what a range export asking for fresh data needs; a past range left
+    cached values in place (a weigh-in corrected in the app stayed stale)."""
+    with _poll_lock:
+        day = start
+        while day <= end:
+            with tolerating_failures(f"sync for {day}"):
+                refresh_day(store, client, day)
+            day += timedelta(days=1)
+        _store_weights(store, client, start, end)

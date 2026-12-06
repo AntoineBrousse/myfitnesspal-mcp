@@ -249,3 +249,37 @@ def test_poll_skips_bad_days_without_auth_errors(store):
     client = FlakyClient()
     sync.poll(store, client, days=2, force=True)
     assert len(client.fetched) == 2
+
+
+def test_refresh_range_rereads_cached_past_days_and_their_weights(store):
+    """A past range exported with sync_first used to go through poll, whose
+    window ends today: the range's cached days and weigh-ins stayed stale
+    (a 33.3 kg weigh-in corrected to 73.5 kg in the app kept reading 33.3)."""
+    day = TODAY - datetime.timedelta(days=3)
+    store.upsert_nutrition(day.isoformat(), calories=1000.0, weight=33.3)
+    store.mark_diary_synced(day.isoformat())
+
+    client = FakeSyncClient()
+    client.weights = {day: 73.5}
+    sync.refresh_range(store, client, day, day)
+
+    assert client.fetched == [day]
+    assert client.measurements_earliest == day
+    nutrition = store.day_record(day.isoformat())["nutrition"]
+    assert nutrition["weight"] == 73.5
+    assert nutrition["calories"] == 2100.0
+
+
+def test_refresh_range_covers_every_day_and_keeps_going_past_a_bad_one(store):
+    client = FakeSyncClient()
+    start = TODAY - datetime.timedelta(days=2)
+    original = client.read_day
+
+    def flaky(day):
+        if day == start:
+            raise RuntimeError("diary page changed")
+        return original(day)
+
+    client.read_day = flaky
+    sync.refresh_range(store, client, start, TODAY)
+    assert client.fetched == [start + datetime.timedelta(days=1), TODAY]

@@ -8,6 +8,11 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- `fitness_bulk_export(sync_first=True)` now re-reads every day of the
+  requested range from MyFitnessPal, cached or not, weigh-ins included (one
+  request per day). It used to run the background poll, whose window always
+  ends today and only gap-fills uncached days, so a past range came back
+  with stale values.
 - Weigh-ins had silently stopped syncing: MyFitnessPal dropped
   `dehydratedState` from the measurements page, the parser raised
   `KeyError`, and the sync swallowed it, so the cache kept whatever

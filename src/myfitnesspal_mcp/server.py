@@ -799,16 +799,19 @@ async def fitness_bulk_export(
     daily note, and local feel notes. Read-only.
 
     start/end: YYYY-MM-DD (default: last 30 days ending today).
-    sync_first: gap-fill from MyFitnessPal before exporting. Off by default so
-    large historical exports stay fast on cached data.
+    sync_first: re-read every day of the range from MyFitnessPal before
+    exporting, cached or not, weigh-ins included (one request per day), so a
+    change made in the app shows up. Off by default so large historical
+    exports stay fast on cached data.
     """
     start_day, end_day = parse_range(start, end)
 
     def op():
         store = get_store()
         if sync_first:
-            span = (end_day - start_day).days + 1
-            sync.poll(store, mfp_client.get_client(), days=span, force=True)
+            last_day = min(end_day, datetime.date.today())
+            if start_day <= last_day:
+                sync.refresh_range(store, mfp_client.get_client(), start_day, last_day)
         days = store.export_range(start_day.isoformat(), end_day.isoformat())
         return {
             "start": start_day.isoformat(),
