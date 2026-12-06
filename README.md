@@ -177,6 +177,7 @@ Then use the same `--from 'mfp-mcp[autorefresh]'` form in your client config
 | `fitness_modify_food` | Replace an entry (or change its quantity), choosing the replacement like `fitness_log_food` |
 | `fitness_complete_day` | Report whether a diary day is complete, mark it complete ("Complete This Entry"), or reopen it |
 | `fitness_log_weight` | Log a weight measurement (updates the same day on re-log) |
+| `fitness_get_weight_entries` | Raw weigh-ins as MyFitnessPal returns them (duplicates, units, which one is kept), to check a weight that looks wrong |
 | `fitness_log_water` | Add water (cups, fl oz, mL, L) or set the day's total with `replace` |
 | `fitness_get_exercise` | Read the exercise diary (cardio + strength) |
 | `fitness_get_exercise_entries` | List cardio and strength entries with each section's columns |

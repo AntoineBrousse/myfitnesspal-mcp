@@ -175,3 +175,115 @@ def test_pound_accounts_are_not_converted(client, mfp):
     result = measurements.set_weight(client, DAY, 162.0)
     assert result == {"day": "2026-12-05", "weight": 162.0, "unit": "lb"}
     assert len(client.session.calls) == 1
+
+
+def _doc(queries):
+    payload = {"props": {"pageProps": {"dehydratedState": {"queries": queries}}}}
+    from lxml import html as lh
+
+    return lh.fromstring(f'<script id="__NEXT_DATA__">{json.dumps(payload)}</script>')
+
+
+def _weight_list(items, page_number=1):
+    return {
+        "queryKey": ["measurements", "Weight", page_number],
+        "state": {"data": {"items": items}},
+    }
+
+
+def test_a_corrected_weigh_in_wins_over_the_old_one_on_the_same_date():
+    # The app shows the correction (73.5 kg); the old 33.3 kg entry is still
+    # listed after it. Keeping the last item read back 33.3.
+    doc = _doc(
+        [
+            _weight_list(
+                [
+                    {"date": "2026-12-05", "value": 73.5, "unit": "kg"},
+                    {"date": "2026-12-05", "value": 33.3, "unit": "kg"},
+                ]
+            )
+        ]
+    )
+    assert measurements.page_weights(doc, "kg") == {DAY: 73.5}
+
+
+def test_the_most_recently_updated_item_wins_when_timestamps_exist():
+    doc = _doc(
+        [
+            _weight_list(
+                [
+                    {
+                        "date": "2026-12-05",
+                        "value": 33.3,
+                        "unit": "kg",
+                        "updated_at": "2026-12-05T07:00:00Z",
+                    },
+                    {
+                        "date": "2026-12-05",
+                        "value": 73.5,
+                        "unit": "kg",
+                        "updated_at": "2026-12-05T21:00:00Z",
+                    },
+                ]
+            )
+        ]
+    )
+    assert measurements.page_weights(doc, "kg") == {DAY: 73.5}
+
+
+def test_the_weight_list_wins_over_another_measurements_query():
+    chart = {
+        "queryKey": ["measurements", "chart", "Weight"],
+        "state": {"data": {"items": [{"date": "2026-12-05", "value": 33.3}]}},
+    }
+    doc = _doc(
+        [chart, _weight_list([{"date": "2026-12-05", "value": 73.5, "unit": "kg"}])]
+    )
+    assert measurements.page_weights(doc, "kg") == {DAY: 73.5}
+
+
+def test_weight_entries_show_every_item_and_which_one_is_kept(client):
+    client.weight_unit = "kg"
+    html = (
+        '<script id="__NEXT_DATA__">'
+        + json.dumps(
+            {
+                "props": {
+                    "pageProps": {
+                        "dehydratedState": {
+                            "queries": [
+                                _weight_list(
+                                    [
+                                        {
+                                            "date": "2026-12-05",
+                                            "value": 73.5,
+                                            "unit": "kg",
+                                        },
+                                        {
+                                            "date": "2026-12-05",
+                                            "value": 73.5,
+                                            "unit": "pounds",
+                                        },
+                                        {
+                                            "date": "2026-12-01",
+                                            "value": 73.9,
+                                            "unit": "kg",
+                                        },
+                                    ]
+                                )
+                            ]
+                        }
+                    }
+                }
+            }
+        )
+        + "</script>"
+    )
+    client.session.route("GET", "measurements/edit", _response(text=html))
+    result = measurements.weight_entries(client, DAY, DAY)
+    assert result["account_unit"] == "kg"
+    assert [
+        (e["value"], e["unit"], e["value_in_account_unit"], e["kept_for_date"])
+        for e in result["entries"]
+    ] == [(73.5, "kg", 73.5, True), (73.5, "pounds", 33.34, False)]
+    assert result["entries"][0]["query"] == ["measurements", "Weight", 1]

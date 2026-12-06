@@ -43,11 +43,16 @@ def set_weight(client, day: date, value: float) -> dict:
     }
 
 
-def page_weights(doc: lh.HtmlElement, unit: str | None = None) -> dict[date, float]:
-    """The measurements page is a Next.js app: its entries sit in the
-    dehydrated query cache in __NEXT_DATA__. Each item carries its own unit;
-    values come back in `unit` (the account's), converted when they differ."""
-    weights = {}
+TIMESTAMP_FIELDS = ("updated_at", "updatedAt", "created_at", "createdAt")
+
+
+def page_items(doc: lh.HtmlElement) -> list[dict]:
+    """Every weigh-in item on a measurements page, as MFP sent it, tagged with
+    the query it came from (`query`) and its position on the page (`position`).
+    The page is a Next.js app: entries sit in the dehydrated query cache in
+    __NEXT_DATA__, and the same date can appear more than once (a corrected
+    weigh-in next to the old one, or another query such as a chart)."""
+    items = []
     for script in doc.xpath("//script[@id='__NEXT_DATA__']"):
         queries = json.loads(script.text)["props"]["pageProps"]["dehydratedState"]
         for query in queries["queries"]:
@@ -55,28 +60,88 @@ def page_weights(doc: lh.HtmlElement, unit: str | None = None) -> dict[date, flo
             if "measurements" not in query["queryKey"] or not isinstance(data, dict):
                 continue
             for item in data.get("items", []):
-                if item.get("value") is not None:
-                    day = date.fromisoformat(item["date"])
-                    text = str(item["value"])
-                    value = parse_number(text)
-                    item_unit = normalize_weight_unit(item.get("unit"))
-                    if STONE_AND_POUNDS.match(text):
-                        item_unit = "lb"  # parse_number turns "12 st 3 lb" into pounds
-                    weights[day] = round(convert_weight(value, item_unit, unit), 2)
-    return weights
+                if item.get("date") and item.get("value") is not None:
+                    tagged = {**item, "query": query["queryKey"]}
+                    tagged["position"] = len(items)
+                    items.append(tagged)
+    return items
 
 
-def weight_history(client, since: date, until: date) -> dict[date, float]:
-    unit = account_weight_unit(client)
-    weights: dict[date, float] = {}
+def _item_weight(item: dict, unit: str | None) -> float:
+    text = str(item["value"])
+    value = parse_number(text)
+    item_unit = normalize_weight_unit(item.get("unit"))
+    if STONE_AND_POUNDS.match(text):
+        item_unit = "lb"  # parse_number turns "12 st 3 lb" into pounds
+    return round(convert_weight(value, item_unit, unit), 2)
+
+
+def _preference(item: dict) -> tuple:
+    """Which of several items for one date is the weigh-in MFP shows: one
+    from the weight list itself (["measurements", "Weight", page]) over other
+    queries, then the most recently updated, then the first on the page."""
+    query = item["query"]
+    from_weight_list = len(query) >= 2 and query[:2] == ["measurements", "Weight"]
+    stamp = next((str(item[f]) for f in TIMESTAMP_FIELDS if item.get(f)), "")
+    return (from_weight_list, stamp, -item["position"])
+
+
+def _chosen_items(doc: lh.HtmlElement) -> dict[date, dict]:
+    chosen: dict[date, dict] = {}
+    for item in page_items(doc):
+        day = date.fromisoformat(item["date"])
+        if day not in chosen or _preference(item) > _preference(chosen[day]):
+            chosen[day] = item
+    return chosen
+
+
+def page_weights(doc: lh.HtmlElement, unit: str | None = None) -> dict[date, float]:
+    """One weight per date, in `unit` (the account's): each item carries its
+    own unit and is converted when it differs. When a date appears more than
+    once, the item `_preference` ranks first wins."""
+    return {day: _item_weight(item, unit) for day, item in _chosen_items(doc).items()}
+
+
+def _pages(client, since: date):
     page = 1
     while True:
         url = site_url(
             client, "measurements/edit", params={"page": page, "type": "Weight"}
         )
-        found = page_weights(get_document(client, url), unit)
-        weights.update(found)
-        if not found or min(found) <= since:
-            break
+        doc = get_document(client, url)
+        dates = [date.fromisoformat(item["date"]) for item in page_items(doc)]
+        yield doc
+        if not dates or min(dates) <= since:
+            return
         page += 1
+
+
+def weight_history(client, since: date, until: date) -> dict[date, float]:
+    unit = account_weight_unit(client)
+    weights: dict[date, float] = {}
+    for doc in _pages(client, since):
+        for day, value in page_weights(doc, unit).items():
+            weights.setdefault(day, value)  # a newer page wins over an older one
     return {day: value for day, value in weights.items() if since <= day <= until}
+
+
+def weight_entries(client, since: date, until: date) -> dict:
+    """The raw weigh-ins MFP holds between since and until, duplicates
+    included, each with its own unit, its value in the account's unit, and
+    whether it is the one kept for its date, so a wrong reading can be traced
+    to the item it came from."""
+    unit = account_weight_unit(client)
+    entries = []
+    for doc in _pages(client, since):
+        chosen = _chosen_items(doc)
+        for item in page_items(doc):
+            day = date.fromisoformat(item["date"])
+            if since <= day <= until:
+                entries.append(
+                    {
+                        **{k: v for k, v in item.items() if k != "position"},
+                        "value_in_account_unit": _item_weight(item, unit),
+                        "kept_for_date": chosen[day]["position"] == item["position"],
+                    }
+                )
+    return {"account_unit": unit, "entries": entries}

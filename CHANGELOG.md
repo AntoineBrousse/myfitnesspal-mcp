@@ -15,9 +15,15 @@ All notable changes to this project are documented here. The format follows
   weigh-in was saved as 73.5 lb and read back as 33.3. The value is then
   re-posted converted, and results always come back in the account's unit
   (`kg`, `lb` or `st`).
+- When the measurements page lists a date more than once (a weigh-in
+  corrected in the app next to the old value, or another query), the weight
+  list's most recently updated item is kept, else the first one, instead of
+  whichever came last.
 
 ### Added
 
+- `fitness_get_weight_entries`: the raw weigh-ins for a date range, duplicates
+  included, with each item's unit and which one is kept for its date.
 - Optional OAuth for remote HTTP deployments such as Cloud Run, so the
   server can be added as a claude.ai custom connector. With
   `MFP_PUBLIC_URL` and `MFP_AUTH_PASSWORD_HASH` set, `mfp-mcp --http` acts as

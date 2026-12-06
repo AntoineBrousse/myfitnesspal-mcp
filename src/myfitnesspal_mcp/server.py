@@ -559,6 +559,27 @@ async def fitness_log_weight(
     return await with_session(ctx, op)
 
 
+@tool(title="List raw weigh-ins", annotations=READS_MFP)
+async def fitness_get_weight_entries(
+    start: str | None = None, end: str | None = None, ctx: Context = None
+) -> dict:
+    """List the weigh-ins exactly as MyFitnessPal returns them, to check a
+    weight that looks wrong: every item for each date (duplicates included,
+    e.g. a corrected weigh-in next to the old one), its own `unit`, the query
+    it came from, its value in the account's unit, and `kept_for_date` (the
+    one fitness_get_day and fitness_get_trends use). Read-only.
+
+    start/end: YYYY-MM-DD (default: the 14 days ending today).
+    """
+    end_day = parse_day(end)
+    start_day = parse_day(start) if start else end_day - datetime.timedelta(days=13)
+
+    def op(store, client):
+        return measurements.weight_entries(client, start_day, end_day)
+
+    return await with_session(ctx, op)
+
+
 @tool(title="Log water", annotations=CHANGES_MFP)
 async def fitness_log_water(
     amount: float,
