@@ -4,7 +4,15 @@ from http.cookiejar import Cookie, CookieJar
 
 from curl_cffi import requests as cffi_requests
 
-from . import auth, config, diary, entry_matching, mfp_web, session_persistence
+from . import (
+    auth,
+    config,
+    diary,
+    entry_matching,
+    mfp_web,
+    session_persistence,
+    weight_units,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -71,7 +79,9 @@ class CurlCffiClient:
         token = fetch_auth_token(self)
         self.access_token: str = token["access_token"]
         self.user_id: str = token["user_id"]
-        self.effective_username = resolve_username(self)
+        profile = fetch_profile(self)
+        self.effective_username = resolve_username(self, profile)
+        self.weight_unit = weight_units.profile_weight_unit(profile)
         self.session_renewed = renew_session(self)
 
 
@@ -90,16 +100,25 @@ def fetch_auth_token(client) -> dict:
     return resp.json()
 
 
-def resolve_username(client) -> str:
-    """MFP's v2 users endpoint 500s for some accounts; fall back to the
-    configured username, which is all the diary URLs need."""
+def fetch_profile(client) -> dict:
+    """The v2 users endpoint 500s for some accounts; an empty profile then
+    falls back to the saved username and leaves weights unconverted."""
     url = mfp_web.api_url(client, f"users/{client.user_id}", fields=PROFILE_FIELDS)
     try:
-        username = (mfp_web.get_json(client, url) or {})["item"].get("username")
-        if username:
-            return username
+        return (mfp_web.get_json(client, url) or {}).get("item") or {}
     except Exception as exc:
-        logger.debug("profile lookup failed, using the saved username: %s", exc)
+        logger.debug("profile lookup failed: %s", exc)
+        return {}
+
+
+def resolve_username(client, profile: dict | None = None) -> str:
+    """Falls back to the configured username, which is all the diary URLs
+    need, when the profile has none."""
+    if profile is None:
+        profile = fetch_profile(client)
+    username = profile.get("username")
+    if username:
+        return username
     username = auth.saved_username()
     if not username:
         raise ProfileUnavailable(

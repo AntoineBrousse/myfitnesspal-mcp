@@ -544,7 +544,8 @@ async def fitness_log_weight(
 ) -> dict:
     """Log a weight measurement to MyFitnessPal.
 
-    weight: in your MyFitnessPal account's display unit (kg or lbs).
+    weight: in the account's weight unit, as set in the MyFitnessPal profile
+    (unit_preferences.weight, e.g. kg); the result's `unit` names it.
     Logging twice for the same date updates that day's measurement.
     date: YYYY-MM-DD (default: today).
     """

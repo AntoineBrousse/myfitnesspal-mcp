@@ -6,6 +6,16 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- Weights now follow the unit set in the MyFitnessPal profile
+  (`unit_preferences.weight`). Reads convert each weigh-in from the unit
+  MyFitnessPal tags it with, and `fitness_log_weight` checks the unit the v2
+  API stored the value in: a bare value was taken as pounds, so a 73.5 kg
+  weigh-in was saved as 73.5 lb and read back as 33.3. The value is then
+  re-posted converted, and results always come back in the account's unit
+  (`kg`, `lb` or `st`).
+
 ### Added
 
 - Optional OAuth for remote HTTP deployments such as Cloud Run, so the

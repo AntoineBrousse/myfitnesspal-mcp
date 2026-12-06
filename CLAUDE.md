@@ -47,7 +47,8 @@ The package is `src/myfitnesspal_mcp/`. A tool call flows top to bottom:
   lives in `mfp_web.py`, reading the diary and exercise tables (column names,
   numbers, where a section ends) lives in `diary_tables.py`, and matching a
   query to logged entries, shared by food and exercise deletes, lives in
-  `entry_matching.py`.
+  `entry_matching.py`. Body-weight units (the profile's unit versus the unit MFP
+  tags each weigh-in with) live in `weight_units.py`.
 - `mfp_client.py` holds the `curl_cffi` client, the cached instance, and
   `is_auth_error`. `auth.py` parses and stores cookies, `auth_command.py` runs
   the `auth` CLI command, `paste.py` reads a pasted or copied cookie,

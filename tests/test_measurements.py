@@ -29,7 +29,7 @@ def test_set_weight_posts_v2_items(client, make_response):
         ),
     )
     result = measurements.set_weight(client, TODAY, 175.0)
-    assert result == {"day": "2026-07-08", "weight": 175.0, "unit": "pounds"}
+    assert result == {"day": "2026-07-08", "weight": 175.0, "unit": "lb"}
     method, url, kwargs = client.session.calls[-1]
     assert "v2/measurements" in url
     assert kwargs["json"] == {

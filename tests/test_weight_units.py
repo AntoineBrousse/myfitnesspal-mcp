@@ -1,0 +1,177 @@
+import datetime
+import json
+
+import pytest
+
+from myfitnesspal_mcp import measurements, mfp_client
+from myfitnesspal_mcp.weight_units import (
+    convert_weight,
+    normalize_weight_unit,
+    profile_weight_unit,
+)
+
+DAY = datetime.date(2026, 12, 5)
+KG_PER_LB = 0.45359237
+
+
+def page(items):
+    data = {
+        "queryKey": ["measurements", "Weight", 1],
+        "state": {"data": {"items": items}},
+    }
+    payload = {"props": {"pageProps": {"dehydratedState": {"queries": [data]}}}}
+    return f'<script id="__NEXT_DATA__">{json.dumps(payload)}</script>'
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("kg", "kg"),
+        ("Kilograms", "kg"),
+        ("pounds", "lb"),
+        ("lbs", "lb"),
+        ("stone", "st"),
+        ("furlongs", None),
+        (None, None),
+    ],
+)
+def test_unit_spellings_normalize(raw, expected):
+    assert normalize_weight_unit(raw) == expected
+
+
+def test_profile_unit_comes_from_unit_preferences():
+    assert profile_weight_unit({"unit_preferences": {"weight": "kilograms"}}) == "kg"
+    assert profile_weight_unit({"unit_preferences": {"weight": "pounds"}}) == "lb"
+    assert profile_weight_unit({}) is None
+    assert profile_weight_unit(None) is None
+
+
+def test_conversion_is_identity_without_both_units():
+    assert convert_weight(73.5, "kg", "kg") == 73.5
+    assert convert_weight(73.5, None, "kg") == 73.5
+    assert convert_weight(73.5, "lb", None) == 73.5
+    assert convert_weight(73.5, "lb", "kg") == pytest.approx(73.5 * KG_PER_LB)
+    assert convert_weight(14, "lb", "st") == pytest.approx(1.0)
+
+
+def test_fetch_profile_and_username_share_one_request(client, make_response):
+    profile = {"username": "pal", "unit_preferences": {"weight": "kilograms"}}
+    client.session.route(
+        "GET", "v2/users/user-1?", make_response(json_data={"item": profile})
+    )
+    fetched = mfp_client.fetch_profile(client)
+    assert fetched == profile
+    assert mfp_client.resolve_username(client, fetched) == "pal"
+    assert len(client.session.calls) == 1
+    assert "unit_preferences" in client.session.calls[0][1]
+
+
+def test_failed_profile_is_empty_not_fatal(client, make_response):
+    client.session.route("GET", "v2/users/", make_response(status_code=500))
+    assert mfp_client.fetch_profile(client) == {}
+
+
+def test_page_values_are_converted_to_the_account_unit():
+    doc_items = [
+        {"date": "2026-12-05", "value": 162.04, "unit": "pounds"},
+        {"date": "2026-12-04", "value": 73.9, "unit": "kg"},
+        {"date": "2026-12-03", "value": 73.7},
+    ]
+    from lxml import html as lh
+
+    doc = lh.fromstring(page(doc_items))
+    assert measurements.page_weights(doc, "kg") == {
+        datetime.date(2026, 12, 5): 73.5,
+        datetime.date(2026, 12, 4): 73.9,
+        datetime.date(2026, 12, 3): 73.7,
+    }
+    # Without an account unit nothing is converted (previous behaviour).
+    assert measurements.page_weights(doc)[datetime.date(2026, 12, 5)] == 162.04
+
+
+def test_stone_text_is_read_as_pounds():
+    from lxml import html as lh
+
+    doc = lh.fromstring(page([{"date": "2026-12-05", "value": "11 st 8 lb"}]))
+    assert measurements.page_weights(doc, "kg") == {
+        DAY: round(162 * KG_PER_LB, 2),
+    }
+
+
+class FakeMfpWeights:
+    """MFP as observed: a bare value POSTed to v2/measurements is stored in
+    the API's unit (pounds), while the account and its measurements page work
+    in kilograms. This is how a 73.5 kg weigh-in came back as 33.3."""
+
+    def __init__(self):
+        self.stored_lb = {}
+
+    def post(self, calls):
+        item = calls[-1][2]["json"]["items"][0]
+        self.stored_lb[item["date"]] = float(item["value"])
+        return _response({"items": [{**item, "unit": "pounds"}]})
+
+    def page(self, calls):
+        items = [
+            {"date": day, "value": round(lb * KG_PER_LB, 1), "unit": "kg"}
+            for day, lb in sorted(self.stored_lb.items(), reverse=True)
+        ]
+        return _response(text=page(items))
+
+
+def _response(json_data=None, text=""):
+    from conftest import FakeResponse
+
+    return FakeResponse(json_data=json_data, text=text)
+
+
+@pytest.fixture
+def mfp(client):
+    fake = FakeMfpWeights()
+    client.session.route("POST", "v2/measurements", fake.post)
+    client.session.route("GET", "measurements/edit", fake.page)
+    return fake
+
+
+def test_logging_73_5_kg_reads_back_73_5(client, mfp):
+    client.weight_unit = "kg"
+    result = measurements.set_weight(client, DAY, 73.5)
+    assert result == {"day": "2026-12-05", "weight": 73.5, "unit": "kg"}
+    posted = [c[2]["json"]["items"][0]["value"] for c in client.session.calls]
+    assert posted == [73.5, 162.04]  # re-posted converted into the API's pounds
+    assert measurements.weight_history(client, DAY, DAY) == {DAY: 73.5}
+
+
+def test_the_old_behaviour_was_the_33_3_bug(client, mfp):
+    client.weight_unit = None  # no profile unit: values left untouched
+    measurements.set_weight(client, DAY, 73.5)
+    assert measurements.weight_history(client, DAY, DAY) == {DAY: 33.3}
+
+
+def test_no_second_post_when_the_api_unit_matches(client, make_response):
+    client.weight_unit = "kg"
+    client.session.route(
+        "POST",
+        "v2/measurements",
+        make_response(
+            json_data={
+                "items": [
+                    {
+                        "type": "Weight",
+                        "value": 73.5,
+                        "date": "2026-12-05",
+                        "unit": "kg",
+                    }
+                ]
+            }
+        ),
+    )
+    assert measurements.set_weight(client, DAY, 73.5)["weight"] == 73.5
+    assert len(client.session.calls) == 1
+
+
+def test_pound_accounts_are_not_converted(client, mfp):
+    client.weight_unit = "lb"
+    result = measurements.set_weight(client, DAY, 162.0)
+    assert result == {"day": "2026-12-05", "weight": 162.0, "unit": "lb"}
+    assert len(client.session.calls) == 1
