@@ -81,7 +81,9 @@ def test_weight_history_pages_back_until_the_start(client, make_response):
         datetime.date(2026, 6, 28): 81.6,
         datetime.date(2026, 6, 20): 82.0,
     }
-    pages = [url for _, url, _ in client.session.calls]
+    # The fake client has no v2/measurements route, so the API read fails
+    # and the page is the fallback: two page requests.
+    pages = [url for _, url, _ in client.session.calls if "measurements/edit" in url]
     assert len(pages) == 2
 
 
@@ -90,4 +92,5 @@ def test_weight_history_stops_on_an_empty_page(client, make_response):
         "GET", "measurements/edit", make_response(text=next_data_page([]))
     )
     assert measurements.weight_history(client, datetime.date(2026, 1, 1), TODAY) == {}
-    assert len(client.session.calls) == 1
+    pages = [url for _, url, _ in client.session.calls if "measurements/edit" in url]
+    assert len(pages) == 1

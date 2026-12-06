@@ -331,3 +331,71 @@ def test_weight_entries_show_every_item_and_which_one_is_kept(client):
         for e in result["entries"]
     ] == [(73.5, "kg", 73.5, True), (73.5, "pounds", 33.34, False)]
     assert result["entries"][0]["query"] == ["measurements", "Weight", 1]
+
+
+def _api(items):
+    return _response({"items": items})
+
+
+def test_weigh_ins_come_from_the_v2_api(client):
+    client.weight_unit = "kg"
+    client.session.route(
+        "GET",
+        "v2/measurements",
+        _api(
+            [
+                {"type": "Weight", "date": "2026-12-05", "value": 73.5, "unit": "kg"},
+                {"type": "Weight", "date": "2026-11-28", "value": 73.1, "unit": "kg"},
+            ]
+        ),
+    )
+    assert measurements.weight_history(client, datetime.date(2026, 11, 28), DAY) == {
+        DAY: 73.5,
+        datetime.date(2026, 11, 28): 73.1,
+    }
+    assert [c[1] for c in client.session.calls] == [
+        "https://api.myfitnesspal.com/v2/measurements?type=Weight"
+    ]
+
+
+def test_a_reshaped_page_without_dehydrated_state_still_reads():
+    # MyFitnessPal dropped props.pageProps.dehydratedState: the old fixed path
+    # raised KeyError('dehydratedState') and every weight sync stopped.
+    from lxml import html as lh
+
+    payload = {
+        "props": {
+            "pageProps": {
+                "initialData": {
+                    "measurements": {
+                        "items": [{"date": "2026-12-05", "value": 73.5, "unit": "kg"}]
+                    }
+                }
+            }
+        }
+    }
+    doc = lh.fromstring(f'<script id="__NEXT_DATA__">{json.dumps(payload)}</script>')
+    assert measurements.page_weights(doc, "kg") == {DAY: 73.5}
+
+
+def test_both_sources_failing_raises_instead_of_returning_nothing(
+    client, make_response
+):
+    client.weight_unit = "kg"
+    client.session.route("GET", "v2/measurements", make_response(status_code=500))
+    client.session.route("GET", "measurements/edit", make_response(status_code=500))
+    with pytest.raises(measurements.WeightReadError, match="v2/measurements"):
+        measurements.weight_history(client, DAY, DAY)
+
+
+def test_weight_entries_report_failed_sources(client, make_response):
+    client.weight_unit = "kg"
+    client.session.route("GET", "v2/measurements", make_response(status_code=500))
+    client.session.route(
+        "GET",
+        "measurements/edit",
+        make_response(text=page([{"date": "2026-12-05", "value": 73.5, "unit": "kg"}])),
+    )
+    result = measurements.weight_entries(client, DAY, DAY)
+    assert result["errors"] and result["errors"][0].startswith("v2/measurements")
+    assert [e["value_in_account_unit"] for e in result["entries"]] == [73.5]

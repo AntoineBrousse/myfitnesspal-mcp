@@ -1,12 +1,22 @@
 import json
+import logging
 from datetime import date
 
 from lxml import html as lh
 
 from .diary_tables import STONE_AND_POUNDS, parse_number
 from .entry_matching import DiaryLookupError
-from .mfp_web import api_headers, api_url, get_document, require_status, site_url
+from .mfp_web import (
+    api_headers,
+    api_url,
+    get_document,
+    get_json,
+    require_status,
+    site_url,
+)
 from .weight_units import account_weight_unit, convert_weight, normalize_weight_unit
+
+logger = logging.getLogger(__name__)
 
 
 def _post_weight(client, day: date, value: float) -> dict:
@@ -92,25 +102,70 @@ def set_weight(client, day: date, value: float) -> dict:
 TIMESTAMP_FIELDS = ("updated_at", "updatedAt", "created_at", "createdAt")
 
 
+class WeightReadError(RuntimeError):
+    pass
+
+
+def _item_day(item: dict) -> date:
+    return date.fromisoformat(str(item["date"])[:10])
+
+
+def _looks_like_weigh_in(node: dict) -> bool:
+    if not node.get("date") or node.get("value") is None:
+        return False
+    if node.get("type") not in (None, "Weight", "weight"):
+        return False
+    try:
+        _item_day(node)
+    except ValueError:
+        return False
+    return True
+
+
+def _walk(node, query=None):
+    """Weigh-in-like dicts anywhere in a JSON tree, with the react-query key
+    they sit under when there is one. Searching the whole tree instead of a
+    fixed path keeps working when MyFitnessPal reshapes __NEXT_DATA__ (it
+    dropped `dehydratedState`, which silently stopped every weight sync)."""
+    if isinstance(node, dict):
+        if "queryKey" in node and "state" in node:
+            query = node["queryKey"]
+        if _looks_like_weigh_in(node):
+            yield node, query
+            return
+        for value in node.values():
+            yield from _walk(value, query)
+    elif isinstance(node, list):
+        for value in node:
+            yield from _walk(value, query)
+
+
 def page_items(doc: lh.HtmlElement) -> list[dict]:
-    """Every weigh-in item on a measurements page, as MFP sent it, tagged with
-    the query it came from (`query`) and its position on the page (`position`).
-    The page is a Next.js app: entries sit in the dehydrated query cache in
-    __NEXT_DATA__, and the same date can appear more than once (a corrected
-    weigh-in next to the old one, or another query such as a chart)."""
+    """Every weigh-in on a measurements page, as MFP sent it, tagged with the
+    query it came from (`query`) and its position (`position`). The same date
+    can appear more than once (a corrected weigh-in next to the old one)."""
     items = []
     for script in doc.xpath("//script[@id='__NEXT_DATA__']"):
-        queries = json.loads(script.text)["props"]["pageProps"]["dehydratedState"]
-        for query in queries["queries"]:
-            data = query["state"].get("data")
-            if "measurements" not in query["queryKey"] or not isinstance(data, dict):
+        try:
+            payload = json.loads(script.text or "")
+        except ValueError:
+            continue
+        for item, query in _walk(payload):
+            if query is not None and "measurements" not in query:
                 continue
-            for item in data.get("items", []):
-                if item.get("date") and item.get("value") is not None:
-                    tagged = {**item, "query": query["queryKey"]}
-                    tagged["position"] = len(items)
-                    items.append(tagged)
+            items.append({**item, "query": query or ["page"], "position": len(items)})
     return items
+
+
+def api_items(client) -> list[dict]:
+    """Weigh-ins from the v2 API the web app reads (GET v2/measurements)."""
+    data = get_json(client, api_url(client, "measurements") + "?type=Weight")
+    items = data.get("items") if isinstance(data, dict) else None
+    return [
+        {**item, "query": ["api", "v2/measurements"], "position": position}
+        for position, item in enumerate(items or [])
+        if isinstance(item, dict) and _looks_like_weigh_in(item)
+    ]
 
 
 def _item_weight(item: dict, unit: str | None) -> float:
@@ -123,19 +178,24 @@ def _item_weight(item: dict, unit: str | None) -> float:
 
 
 def _preference(item: dict) -> tuple:
-    """Which of several items for one date is the weigh-in MFP shows: one
-    from the weight list itself (["measurements", "Weight", page]) over other
-    queries, then the most recently updated, then the first on the page."""
+    """Which of several items for one date is the weigh-in MFP shows: the
+    API's over the page's, the page's weight list over other queries, then
+    the most recently updated, then the first one listed."""
     query = item["query"]
-    from_weight_list = len(query) >= 2 and query[:2] == ["measurements", "Weight"]
+    if query[:1] == ["api"]:
+        source = 2
+    elif len(query) >= 2 and query[:2] == ["measurements", "Weight"]:
+        source = 1
+    else:
+        source = 0
     stamp = next((str(item[f]) for f in TIMESTAMP_FIELDS if item.get(f)), "")
-    return (from_weight_list, stamp, -item["position"])
+    return (source, stamp, -item["position"])
 
 
-def _chosen_items(doc: lh.HtmlElement) -> dict[date, dict]:
+def _choose(items: list[dict]) -> dict[date, dict]:
     chosen: dict[date, dict] = {}
-    for item in page_items(doc):
-        day = date.fromisoformat(item["date"])
+    for item in items:
+        day = _item_day(item)
         if day not in chosen or _preference(item) > _preference(chosen[day]):
             chosen[day] = item
     return chosen
@@ -143,9 +203,10 @@ def _chosen_items(doc: lh.HtmlElement) -> dict[date, dict]:
 
 def page_weights(doc: lh.HtmlElement, unit: str | None = None) -> dict[date, float]:
     """One weight per date, in `unit` (the account's): each item carries its
-    own unit and is converted when it differs. When a date appears more than
-    once, the item `_preference` ranks first wins."""
-    return {day: _item_weight(item, unit) for day, item in _chosen_items(doc).items()}
+    own unit and is converted when it differs."""
+    return {
+        day: _item_weight(item, unit) for day, item in _choose(page_items(doc)).items()
+    }
 
 
 def _pages(client, since: date):
@@ -155,39 +216,79 @@ def _pages(client, since: date):
             client, "measurements/edit", params={"page": page, "type": "Weight"}
         )
         doc = get_document(client, url)
-        dates = [date.fromisoformat(item["date"]) for item in page_items(doc)]
+        dates = [_item_day(item) for item in page_items(doc)]
         yield doc
         if not dates or min(dates) <= since:
             return
         page += 1
 
 
+def _reraise_auth(exc: Exception) -> None:
+    from .mfp_client import is_auth_error
+
+    if is_auth_error(exc):
+        raise exc
+
+
+def _collect(client, since: date) -> tuple[list[dict], list[str], bool]:
+    """Weigh-ins from the API, plus the measurements page when the API has
+    none reaching back to `since`. A failing source is logged and reported,
+    never swallowed; the last value says whether every source tried failed."""
+    items: list[dict] = []
+    errors: list[str] = []
+    tried = 0
+    sources = [("v2/measurements", lambda: api_items(client))]
+    for name, read in sources:
+        tried += 1
+        try:
+            items += read()
+        except Exception as exc:
+            _reraise_auth(exc)
+            errors.append(f"{name}: {type(exc).__name__}: {exc}")
+            logger.warning("reading weigh-ins from %s failed: %s", name, exc)
+    if not any(_item_day(item) <= since for item in items):
+        tried += 1
+        try:
+            for doc in _pages(client, since):
+                items += page_items(doc)
+        except Exception as exc:
+            _reraise_auth(exc)
+            errors.append(f"measurements page: {type(exc).__name__}: {exc}")
+            logger.warning(
+                "reading weigh-ins from the measurements page failed: %s", exc
+            )
+    for position, item in enumerate(items):
+        item["position"] = position
+    return items, errors, len(errors) == tried
+
+
 def weight_history(client, since: date, until: date) -> dict[date, float]:
     unit = account_weight_unit(client)
-    weights: dict[date, float] = {}
-    for doc in _pages(client, since):
-        for day, value in page_weights(doc, unit).items():
-            weights.setdefault(day, value)  # a newer page wins over an older one
-    return {day: value for day, value in weights.items() if since <= day <= until}
+    items, errors, all_failed = _collect(client, since)
+    if all_failed:
+        raise WeightReadError("couldn't read weigh-ins: " + "; ".join(errors))
+    return {
+        day: _item_weight(item, unit)
+        for day, item in _choose(items).items()
+        if since <= day <= until
+    }
 
 
 def weight_entries(client, since: date, until: date) -> dict:
     """The raw weigh-ins MFP holds between since and until, duplicates
-    included, each with its own unit, its value in the account's unit, and
-    whether it is the one kept for its date, so a wrong reading can be traced
-    to the item it came from."""
+    included, each with its source, its own unit, its value in the account's
+    unit, and whether it is the one kept for its date; `errors` lists the
+    sources that failed, so a wrong reading can be traced to its origin."""
     unit = account_weight_unit(client)
-    entries = []
-    for doc in _pages(client, since):
-        chosen = _chosen_items(doc)
-        for item in page_items(doc):
-            day = date.fromisoformat(item["date"])
-            if since <= day <= until:
-                entries.append(
-                    {
-                        **{k: v for k, v in item.items() if k != "position"},
-                        "value_in_account_unit": _item_weight(item, unit),
-                        "kept_for_date": chosen[day]["position"] == item["position"],
-                    }
-                )
-    return {"account_unit": unit, "entries": entries}
+    items, errors, _ = _collect(client, since)
+    chosen = _choose(items)
+    entries = [
+        {
+            **{k: v for k, v in item.items() if k != "position"},
+            "value_in_account_unit": _item_weight(item, unit),
+            "kept_for_date": chosen[_item_day(item)]["position"] == item["position"],
+        }
+        for item in items
+        if since <= _item_day(item) <= until
+    ]
+    return {"account_unit": unit, "errors": errors, "entries": entries}
