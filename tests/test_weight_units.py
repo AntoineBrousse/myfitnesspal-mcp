@@ -103,13 +103,15 @@ class FakeMfpWeights:
     the API's unit (pounds), while the account and its measurements page work
     in kilograms. This is how a 73.5 kg weigh-in came back as 33.3."""
 
-    def __init__(self):
+    def __init__(self, tags_unit=True):
         self.stored_lb = {}
+        self.tags_unit = tags_unit  # whether the POST response names its unit
 
     def post(self, calls):
         item = calls[-1][2]["json"]["items"][0]
         self.stored_lb[item["date"]] = float(item["value"])
-        return _response({"items": [{**item, "unit": "pounds"}]})
+        echoed = {**item, "unit": "pounds"} if self.tags_unit else dict(item)
+        return _response({"items": [echoed]})
 
     def page(self, calls):
         items = [
@@ -133,18 +135,54 @@ def mfp(client):
     return fake
 
 
+def _posted(client):
+    return [
+        c[2]["json"]["items"][0]["value"]
+        for c in client.session.calls
+        if c[0] == "POST"
+    ]
+
+
+VERIFIED_73_5 = {"day": "2026-12-05", "weight": 73.5, "unit": "kg", "verified": True}
+
+
 def test_logging_73_5_kg_reads_back_73_5(client, mfp):
     client.weight_unit = "kg"
-    result = measurements.set_weight(client, DAY, 73.5)
-    assert result == {"day": "2026-12-05", "weight": 73.5, "unit": "kg"}
-    posted = [c[2]["json"]["items"][0]["value"] for c in client.session.calls]
-    assert posted == [73.5, 162.04]  # re-posted converted into the API's pounds
+    assert measurements.set_weight(client, DAY, 73.5) == VERIFIED_73_5
+    assert _posted(client) == [73.5, 162.04]  # re-posted in the API's pounds
     assert measurements.weight_history(client, DAY, DAY) == {DAY: 73.5}
 
 
+def test_pounds_are_caught_on_read_back_when_the_api_names_no_unit(client):
+    # The POST response says nothing about units: only reading the date back
+    # shows 33.3 kg, i.e. 73.5 taken as pounds, which is then corrected.
+    fake = FakeMfpWeights(tags_unit=False)
+    client.session.route("POST", "v2/measurements", fake.post)
+    client.session.route("GET", "measurements/edit", fake.page)
+    client.weight_unit = "kg"
+    assert measurements.set_weight(client, DAY, 73.5) == VERIFIED_73_5
+    assert _posted(client) == [73.5, 162.04]
+
+
+def test_a_weigh_in_that_does_not_read_back_raises(client, make_response):
+    client.weight_unit = "kg"
+    client.session.route(
+        "POST",
+        "v2/measurements",
+        make_response(json_data={"items": [{"value": 73.5, "date": "2026-12-05"}]}),
+    )
+    client.session.route(
+        "GET",
+        "measurements/edit",
+        make_response(text=page([{"date": "2026-12-05", "value": 71.0, "unit": "kg"}])),
+    )
+    with pytest.raises(measurements.WeightNotSaved, match="shows 71.0 kg"):
+        measurements.set_weight(client, DAY, 73.5)
+
+
 def test_the_old_behaviour_was_the_33_3_bug(client, mfp):
-    client.weight_unit = None  # no profile unit: values left untouched
-    measurements.set_weight(client, DAY, 73.5)
+    client.weight_unit = None  # no profile unit: posted as given, unchecked
+    assert measurements.set_weight(client, DAY, 73.5)["verified"] is False
     assert measurements.weight_history(client, DAY, DAY) == {DAY: 33.3}
 
 
@@ -166,15 +204,21 @@ def test_no_second_post_when_the_api_unit_matches(client, make_response):
             }
         ),
     )
-    assert measurements.set_weight(client, DAY, 73.5)["weight"] == 73.5
-    assert len(client.session.calls) == 1
+    client.session.route(
+        "GET",
+        "measurements/edit",
+        make_response(text=page([{"date": "2026-12-05", "value": 73.5, "unit": "kg"}])),
+    )
+    assert measurements.set_weight(client, DAY, 73.5) == VERIFIED_73_5
+    assert _posted(client) == [73.5]
 
 
 def test_pound_accounts_are_not_converted(client, mfp):
     client.weight_unit = "lb"
     result = measurements.set_weight(client, DAY, 162.0)
-    assert result == {"day": "2026-12-05", "weight": 162.0, "unit": "lb"}
-    assert len(client.session.calls) == 1
+    assert result["unit"] == "lb" and result["verified"] is True
+    assert result["weight"] == pytest.approx(162.0, abs=0.15)
+    assert _posted(client) == [162.0]
 
 
 def _doc(queries):

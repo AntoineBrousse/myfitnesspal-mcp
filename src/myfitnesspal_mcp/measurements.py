@@ -4,6 +4,7 @@ from datetime import date
 from lxml import html as lh
 
 from .diary_tables import STONE_AND_POUNDS, parse_number
+from .entry_matching import DiaryLookupError
 from .mfp_web import api_headers, api_url, get_document, require_status, site_url
 from .weight_units import account_weight_unit, convert_weight, normalize_weight_unit
 
@@ -20,13 +21,32 @@ def _post_weight(client, day: date, value: float) -> dict:
     return resp.json()["items"][0]
 
 
+WEIGHT_TOLERANCE = 0.15  # MFP shows one decimal
+
+
+class WeightNotSaved(DiaryLookupError):
+    pass
+
+
+def _saved_weight(client, day: date) -> float | None:
+    return weight_history(client, day, day).get(day)
+
+
 def set_weight(client, day: date, value: float) -> dict:
     """Value is in the account's weight unit (unit_preferences.weight on the
-    MFP profile). The v2 API does not necessarily store a bare value in that
-    unit: it tags the item it stored with its own unit. When that unit differs
-    from the account's, the value was misread (a 73.5 kg weigh-in stored as
-    73.5 lb), so it is re-posted converted into the API's unit; re-logging the
-    same date replaces the entry. The result is always in the account's unit."""
+    MFP profile). The v2 API takes a bare value as pounds: that is how a
+    73.5 kg weigh-in logged through this tool was saved as 73.5 lb and showed
+    as 33.3 kg. So the weigh-in is checked twice:
+
+    1. the unit the API says it stored: if it differs from the account's, the
+       value is re-posted converted into it;
+    2. what MyFitnessPal then shows for the date, read back from the
+       measurements page: if it is the value taken as pounds, it is re-posted
+       converted to pounds; if it is still not the value asked for, this
+       raises instead of reporting a weigh-in that was not saved.
+
+    Re-logging a date replaces its weigh-in. Results are in the account's
+    unit. Without a profile unit the value is posted as given, unchecked."""
     account_unit = account_weight_unit(client)
     item = _post_weight(client, day, value)
     stored_unit = normalize_weight_unit(item.get("unit"))
@@ -35,11 +55,37 @@ def set_weight(client, day: date, value: float) -> dict:
             client, day, round(convert_weight(value, account_unit, stored_unit), 2)
         )
         stored_unit = normalize_weight_unit(item.get("unit"))
-    weight = convert_weight(float(item["value"]), stored_unit, account_unit)
+    if account_unit is None:
+        return {
+            "day": item["date"],
+            "weight": float(item["value"]),
+            "unit": stored_unit or item.get("unit"),
+            "verified": False,
+        }
+
+    saved = _saved_weight(client, day)
+    read_as_pounds = round(convert_weight(value, "lb", account_unit), 2)
+    if (
+        saved is not None
+        and account_unit != "lb"
+        and abs(saved - value) > WEIGHT_TOLERANCE
+        and abs(saved - read_as_pounds) <= WEIGHT_TOLERANCE
+    ):
+        _post_weight(client, day, round(convert_weight(value, account_unit, "lb"), 2))
+        saved = _saved_weight(client, day)
+    if saved is None or abs(saved - value) > WEIGHT_TOLERANCE:
+        shown = "nothing" if saved is None else f"{saved} {account_unit}"
+        raise WeightNotSaved(
+            f"Logged {value} {account_unit} for {day.isoformat()}, but MyFitnessPal "
+            f"shows {shown} for that date. Don't report it as saved: check the "
+            "weigh-in in the app, or call fitness_get_weight_entries to see "
+            "what was stored."
+        )
     return {
-        "day": item["date"],
-        "weight": round(weight, 2),
-        "unit": account_unit or stored_unit or item.get("unit"),
+        "day": day.isoformat(),
+        "weight": saved,
+        "unit": account_unit,
+        "verified": True,
     }
 
 

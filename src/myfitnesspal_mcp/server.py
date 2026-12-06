@@ -546,6 +546,9 @@ async def fitness_log_weight(
 
     weight: in the account's weight unit, as set in the MyFitnessPal profile
     (unit_preferences.weight, e.g. kg); the result's `unit` names it.
+    The weigh-in is read back from MyFitnessPal after saving (`verified`); if
+    MFP took the number as pounds it is corrected, and if the date still
+    doesn't show the value this raises: never report it as saved then.
     Logging twice for the same date updates that day's measurement.
     date: YYYY-MM-DD (default: today).
     """

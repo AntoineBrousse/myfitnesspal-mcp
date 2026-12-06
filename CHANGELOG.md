@@ -15,6 +15,10 @@ All notable changes to this project are documented here. The format follows
   weigh-in was saved as 73.5 lb and read back as 33.3. The value is then
   re-posted converted, and results always come back in the account's unit
   (`kg`, `lb` or `st`).
+- `fitness_log_weight` reads the weigh-in back from MyFitnessPal after
+  saving it (`verified` in the result). A value MFP took as pounds is
+  corrected even when the API response names no unit, and a date that still
+  doesn't show the value raises `WeightNotSaved` instead of reporting success.
 - When the measurements page lists a date more than once (a weigh-in
   corrected in the app next to the old value, or another query), the weight
   list's most recently updated item is kept, else the first one, instead of
