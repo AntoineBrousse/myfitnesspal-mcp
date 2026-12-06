@@ -8,6 +8,14 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- Weigh-ins had silently stopped syncing: MyFitnessPal dropped
+  `dehydratedState` from the measurements page, the parser raised
+  `KeyError`, and the sync swallowed it, so the cache kept whatever
+  `fitness_log_weight` last wrote (a wrong 33.3 kg stayed after the weigh-in
+  was corrected to 73.5 kg in the app). Weigh-ins are now read from the v2
+  API (`GET v2/measurements`), with the page as a fallback parsed wherever
+  the items sit; a failing source is logged, and when every source fails the
+  read raises instead of returning nothing.
 - Weights now follow the unit set in the MyFitnessPal profile
   (`unit_preferences.weight`). Reads convert each weigh-in from the unit
   MyFitnessPal tags it with, and `fitness_log_weight` checks the unit the v2
