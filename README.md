@@ -321,7 +321,8 @@ memory.
 
 In this mode the server is stateless and answers in plain JSON: each MCP
 request gets one response and the connection closes, with no session id and
-no long-lived stream. Cloud Run bills CPU for as long as a request is open,
+no long-lived stream (`GET /mcp` answers `405`, which tells clients the
+server offers no SSE stream). Cloud Run bills CPU for as long as a request is open,
 so long-held streams used to cost hours of CPU a day for a few hundred calls.
 Deploy with a short request timeout as a safety net:
 

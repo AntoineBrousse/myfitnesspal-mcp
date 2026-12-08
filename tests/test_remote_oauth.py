@@ -23,6 +23,7 @@ from myfitnesspal_mcp.remote import (
     RemoteConfigError,
     build_remote_server,
     remote_auth_from_env,
+    remote_http_app,
 )
 from myfitnesspal_mcp.store import Store
 
@@ -48,13 +49,7 @@ def remote_env(tmp_path, monkeypatch):
 
 def open_client(remote_env):
     remote_server, security = build_remote_server(remote_auth_from_env())
-    app = remote_server.streamable_http_app(
-        transport_security=security,
-        host="0.0.0.0",
-        stateless_http=True,
-        json_response=True,
-    )
-    return TestClient(app, base_url=PUBLIC_URL)
+    return TestClient(remote_http_app(remote_server, security), base_url=PUBLIC_URL)
 
 
 @pytest.fixture
@@ -545,18 +540,36 @@ def test_http_with_remote_configuration_serves_oauth_on_cloud_run_port(
     remote_env, monkeypatch
 ):
     monkeypatch.setenv("PORT", "9999")
+    served = []
+    monkeypatch.setattr(
+        "uvicorn.run", lambda app, **kwargs: served.append((app, kwargs))
+    )
     runs = record_runs(monkeypatch)
     monkeypatch.setattr("sys.argv", ["mfp-mcp", "--http"])
     cli.main()
-    [(remote_server, transport, kwargs)] = runs
-    assert remote_server is not server.mcp
-    assert remote_server.settings.auth is not None
-    assert transport == "streamable-http"
+    assert runs == []
+    [(app, kwargs)] = served
     assert kwargs["host"] == "0.0.0.0"
     assert kwargs["port"] == 9999
-    assert kwargs["transport_security"].allowed_hosts == ["mfp.example.test"]
-    assert kwargs["stateless_http"] is True
-    assert kwargs["json_response"] is True
+    with TestClient(app, base_url=PUBLIC_URL) as remote:
+        metadata = remote.get("/.well-known/oauth-authorization-server")
+        assert metadata.status_code == 200
+        assert metadata.json()["issuer"].rstrip("/") == PUBLIC_URL
+        assert remote.get("/mcp", headers=MCP_HEADERS).status_code == 405
+        foreign = remote.post("/mcp", headers={**MCP_HEADERS, "Host": "evil.example"})
+        assert foreign.status_code in (400, 401, 421)
+
+
+def test_mcp_get_stream_is_refused_so_no_connection_stays_open(client):
+    _, tokens = sign_in(client)
+    headers = {**MCP_HEADERS, "Authorization": f"Bearer {tokens['access_token']}"}
+    for path in ("/mcp", "/mcp/"):
+        response = client.get(path, headers=headers)
+        assert response.status_code == 405
+        assert response.headers["allow"] == "POST"
+    assert client.get("/mcp").status_code == 405
+    # POST still works and answers in plain JSON, then closes.
+    assert open_session(client, tokens["access_token"])["serverInfo"]
 
 
 def test_remote_server_has_every_tool(remote_env):

@@ -14,7 +14,10 @@ All notable changes to this project are documented here. The format follows
   request timeout and were billed as CPU time the whole while (about
   100,000 CPU-seconds for some 600 requests over four days). Clients no
   longer get an `mcp-session-id`; progress and log messages sent during a
-  tool call are no longer streamed to the client.
+  tool call are no longer streamed to the client. `GET /mcp` now answers
+  `405`: clients opened an empty server-to-client stream there, and the SDK
+  kept it open (even when stateless) until the request timeout, about an
+  hour of billed CPU per conversation.
 - `fitness_bulk_export(sync_first=True)` now re-reads every day of the
   requested range from MyFitnessPal, cached or not, weigh-ins included (one
   request per day). It used to run the background poll, whose window always

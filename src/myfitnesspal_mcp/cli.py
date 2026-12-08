@@ -85,9 +85,16 @@ def main() -> None:
 
 
 def _serve_http(host: str | None, port: int | None) -> None:
+    import uvicorn
+
     from . import config
     from .db_backup import backup_from_env, backup_lifespan
-    from .remote import RemoteConfigError, build_remote_server, remote_auth_from_env
+    from .remote import (
+        RemoteConfigError,
+        build_remote_server,
+        remote_auth_from_env,
+        remote_http_app,
+    )
 
     try:
         remote_auth = remote_auth_from_env()
@@ -109,16 +116,12 @@ def _serve_http(host: str | None, port: int | None) -> None:
         return
 
     server, security = build_remote_server(remote_auth, **server_options)
-    # Stateless JSON mode: every request gets one JSON answer and the
-    # connection closes. Cloud Run bills CPU while a connection stays open,
-    # and long-lived streams cost hours of CPU for a few hundred calls.
-    server.run(
-        transport="streamable-http",
-        host=host or "0.0.0.0",
+    bind = host or "0.0.0.0"
+    uvicorn.run(
+        remote_http_app(server, security, host=bind),
+        host=bind,
         port=port or config.port_env() or DEFAULT_PORT,
-        transport_security=security,
-        stateless_http=True,
-        json_response=True,
+        log_level=server.settings.log_level.lower(),
     )
 
 

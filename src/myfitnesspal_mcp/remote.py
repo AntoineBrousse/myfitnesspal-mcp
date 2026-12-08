@@ -10,6 +10,7 @@ from mcp.server.auth.settings import (
 )
 from mcp.server.mcpserver import MCPServer
 from mcp.server.transport_security import TransportSecuritySettings
+from starlette.types import ASGIApp, Receive, Scope, Send
 
 from . import config
 from .oauth import LOGIN_PATH, PasswordOAuthProvider
@@ -115,3 +116,46 @@ def build_remote_server(
         ],
     )
     return server, security
+
+
+def remote_http_app(
+    server: MCPServer, security: TransportSecuritySettings, host: str = "0.0.0.0"
+) -> ASGIApp:
+    """The ASGI app to serve: stateless MCP with JSON answers, so each request
+    gets one response and its connection closes, and no `GET /mcp` stream.
+
+    Cloud Run bills CPU for as long as a request is open. Clients open a GET
+    stream for server-to-client messages, which this server never sends, and
+    the SDK keeps it open, even when stateless, until the client leaves or the
+    request timeout ends it: about an hour of billed CPU per conversation."""
+    app = server.streamable_http_app(
+        transport_security=security,
+        host=host,
+        stateless_http=True,
+        json_response=True,
+    )
+    return refuse_get_streams(app)
+
+
+def refuse_get_streams(app: ASGIApp) -> ASGIApp:
+    """Answers `GET /mcp` with 405, the spec's way of saying the server offers
+    no SSE stream there. Clients then carry on with POST only."""
+
+    async def wrapped(scope: Scope, receive: Receive, send: Send) -> None:
+        if (
+            scope["type"] == "http"
+            and scope["method"] in ("GET", "HEAD")
+            and scope["path"].rstrip("/") == MCP_PATH
+        ):
+            await send(
+                {
+                    "type": "http.response.start",
+                    "status": 405,
+                    "headers": [(b"allow", b"POST"), (b"content-length", b"0")],
+                }
+            )
+            await send({"type": "http.response.body", "body": b""})
+            return
+        await app(scope, receive, send)
+
+    return wrapped
