@@ -8,6 +8,13 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- The remote OAuth server (`--http` with `MFP_PUBLIC_URL`) now runs the MCP
+  transport stateless with JSON responses. Each request is answered and the
+  connection closes, instead of streams that stayed open up to the Cloud Run
+  request timeout and were billed as CPU time the whole while (about
+  100,000 CPU-seconds for some 600 requests over four days). Clients no
+  longer get an `mcp-session-id`; progress and log messages sent during a
+  tool call are no longer streamed to the client.
 - `fitness_bulk_export(sync_first=True)` now re-reads every day of the
   requested range from MyFitnessPal, cached or not, weigh-ins included (one
   request per day). It used to run the background poll, whose window always

@@ -109,11 +109,16 @@ def _serve_http(host: str | None, port: int | None) -> None:
         return
 
     server, security = build_remote_server(remote_auth, **server_options)
+    # Stateless JSON mode: every request gets one JSON answer and the
+    # connection closes. Cloud Run bills CPU while a connection stays open,
+    # and long-lived streams cost hours of CPU for a few hundred calls.
     server.run(
         transport="streamable-http",
         host=host or "0.0.0.0",
         port=port or config.port_env() or DEFAULT_PORT,
         transport_security=security,
+        stateless_http=True,
+        json_response=True,
     )
 
 

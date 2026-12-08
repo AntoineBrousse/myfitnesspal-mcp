@@ -48,7 +48,12 @@ def remote_env(tmp_path, monkeypatch):
 
 def open_client(remote_env):
     remote_server, security = build_remote_server(remote_auth_from_env())
-    app = remote_server.streamable_http_app(transport_security=security, host="0.0.0.0")
+    app = remote_server.streamable_http_app(
+        transport_security=security,
+        host="0.0.0.0",
+        stateless_http=True,
+        json_response=True,
+    )
     return TestClient(app, base_url=PUBLIC_URL)
 
 
@@ -153,10 +158,8 @@ def sign_in(client):
     return client_id, tokens.json()
 
 
-def rpc(client, access_token, method, params, session_id=None, request_id=1):
+def rpc(client, access_token, method, params, request_id=1):
     headers = {**MCP_HEADERS, "Authorization": f"Bearer {access_token}"}
-    if session_id:
-        headers["mcp-session-id"] = session_id
     return client.post(
         "/mcp",
         headers=headers,
@@ -183,28 +186,26 @@ def open_session(client, access_token):
             "clientInfo": {"name": "synthetic", "version": "1"},
         },
     )
-    rpc_result(response)
-    session_id = response.headers["mcp-session-id"]
+    result = rpc_result(response)
+    # Stateless mode: the server hands out no session id, and each request
+    # stands on its own.
+    assert "mcp-session-id" not in response.headers
+    assert response.headers["content-type"].startswith("application/json")
     client.post(
         "/mcp",
-        headers={
-            **MCP_HEADERS,
-            "Authorization": f"Bearer {access_token}",
-            "mcp-session-id": session_id,
-        },
+        headers={**MCP_HEADERS, "Authorization": f"Bearer {access_token}"},
         json={"jsonrpc": "2.0", "method": "notifications/initialized"},
     )
-    return session_id
+    return result["result"]
 
 
 def call_tool(client, access_token, name, arguments):
-    session_id = open_session(client, access_token)
+    open_session(client, access_token)
     response = rpc(
         client,
         access_token,
         "tools/call",
         {"name": name, "arguments": arguments},
-        session_id=session_id,
         request_id=2,
     )
     return rpc_result(response)["result"]
@@ -554,6 +555,8 @@ def test_http_with_remote_configuration_serves_oauth_on_cloud_run_port(
     assert kwargs["host"] == "0.0.0.0"
     assert kwargs["port"] == 9999
     assert kwargs["transport_security"].allowed_hosts == ["mfp.example.test"]
+    assert kwargs["stateless_http"] is True
+    assert kwargs["json_response"] is True
 
 
 def test_remote_server_has_every_tool(remote_env):
