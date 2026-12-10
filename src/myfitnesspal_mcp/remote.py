@@ -93,6 +93,10 @@ def build_remote_server(
         redirect_hosts=auth.redirect_hosts,
     )
     server = create_server(
+        # No `subscriptions/listen` (MCP 2026-07-28): the tools never change,
+        # and a listen request is a stream the SDK keeps open with pings, even
+        # in JSON mode, until Cloud Run's request timeout, billed as CPU time.
+        subscriptions=False,
         auth_server_provider=provider,
         auth=AuthSettings(
             issuer_url=auth.public_url,

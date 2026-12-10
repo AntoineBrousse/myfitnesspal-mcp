@@ -560,6 +560,65 @@ def test_http_with_remote_configuration_serves_oauth_on_cloud_run_port(
         assert foreign.status_code in (400, 401, 421)
 
 
+MODERN = "2026-07-28"
+
+
+def modern_rpc(client, access_token, method, params=None):
+    meta = {
+        "io.modelcontextprotocol/protocolVersion": MODERN,
+        "io.modelcontextprotocol/clientInfo": {"name": "synthetic", "version": "1"},
+        "io.modelcontextprotocol/clientCapabilities": {},
+    }
+    headers = {
+        **MCP_HEADERS,
+        "Authorization": f"Bearer {access_token}",
+        "Content-Type": "application/json",
+        "mcp-protocol-version": MODERN,
+        "mcp-method": method,
+    }
+    if method == "tools/call":
+        headers["mcp-name"] = params["name"]
+    body = {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": method,
+        "params": {**(params or {}), "_meta": meta},
+    }
+    return client.post("/mcp", headers=headers, json=body)
+
+
+def test_modern_clients_get_no_listen_stream(client):
+    """claude.ai speaks MCP 2026-07-28. A `subscriptions/listen` request there
+    is a stream the SDK keeps open even in JSON mode, until the request
+    timeout. The server serves no such stream and says so up front."""
+    _, tokens = sign_in(client)
+    access = tokens["access_token"]
+
+    discover = modern_rpc(client, access, "server/discover")
+    assert discover.status_code == 200, discover.text
+    capabilities = discover.json()["result"]["capabilities"]
+    assert capabilities["tools"]["listChanged"] is False
+    assert capabilities["resources"]["subscribe"] is False
+
+    listen = modern_rpc(
+        client,
+        access,
+        "subscriptions/listen",
+        {"notifications": {"toolsListChanged": True}},
+    )
+    assert listen.headers["content-type"].startswith("application/json")
+    assert listen.json()["error"]["message"] == "Method not found"
+
+    call = modern_rpc(
+        client,
+        access,
+        "tools/call",
+        {"name": "fitness_list_food_pins", "arguments": {}},
+    )
+    assert call.status_code == 200, call.text
+    assert json.loads(call.json()["result"]["content"][0]["text"]) == {"pins": []}
+
+
 def test_mcp_get_stream_is_refused_so_no_connection_stays_open(client):
     _, tokens = sign_in(client)
     headers = {**MCP_HEADERS, "Authorization": f"Bearer {tokens['access_token']}"}

@@ -18,6 +18,12 @@ All notable changes to this project are documented here. The format follows
   `405`: clients opened an empty server-to-client stream there, and the SDK
   kept it open (even when stateless) until the request timeout, about an
   hour of billed CPU per conversation.
+- The remote server no longer serves `subscriptions/listen`. claude.ai speaks
+  MCP 2026-07-28, which the SDK routes past the stateless JSON settings, and
+  answers a listen request with a stream it keeps open with pings until the
+  request timeout: about 1 h 45 of billed CPU a day after the fixes above.
+  The server now advertises no list-change notifications (its tools never
+  change) and refuses the method at once.
 - `fitness_bulk_export(sync_first=True)` now re-reads every day of the
   requested range from MyFitnessPal, cached or not, weigh-ins included (one
   request per day). It used to run the background poll, whose window always
