@@ -10,36 +10,49 @@ TODAY = datetime.date(2026, 7, 8)
 FIXTURES = Path(__file__).parent / "fixtures"
 
 
-def test_set_weight_posts_v2_items(client, make_response):
+def test_set_weight_sends_what_the_website_sends(client, make_response):
+    """The request the website sends to save a 74.5 kg weigh-in, copied from
+    the browser's network tab on 2026-12-12."""
+    client.weight_unit = "kg"
+    client.session.route("PUT", "measurements/upsert", make_response(json_data={}))
     client.session.route(
-        "POST",
+        "GET",
         "v2/measurements",
         make_response(
-            status_code=200,
             json_data={
                 "items": [
                     {
                         "type": "Weight",
-                        "value": 175.0,
                         "date": "2026-07-08",
-                        "unit": "pounds",
+                        "value": 74.5,
+                        "unit": "kilograms",
                     }
                 ]
-            },
+            }
         ),
     )
-    result = measurements.set_weight(client, TODAY, 175.0)
+    result = measurements.set_weight(client, TODAY, 74.5)
     assert result == {
         "day": "2026-07-08",
-        "weight": 175.0,
-        "unit": "lb",
-        "verified": False,  # no profile unit on this client: posted unchecked
+        "weight": 74.5,
+        "unit": "kg",
+        "verified": True,
     }
-    method, url, kwargs = client.session.calls[-1]
-    assert "v2/measurements" in url
+    method, url, kwargs = client.session.calls[0]
+    assert method == "PUT"
+    assert url == (
+        "https://www.myfitnesspal.com/api/services/incubator/measurements/upsert"
+    )
     assert kwargs["json"] == {
-        "items": [{"type": "Weight", "value": 175.0, "date": "2026-07-08"}]
+        "item": {
+            "entry_date": "2026-07-08",
+            "unit": "kilograms",
+            "value": 74.5,
+            "type": "weight",
+        }
     }
+    assert kwargs["headers"]["Content-Type"] == "application/json"
+    assert kwargs["headers"]["Origin"] == "https://www.myfitnesspal.com"
 
 
 def next_data_page(items):

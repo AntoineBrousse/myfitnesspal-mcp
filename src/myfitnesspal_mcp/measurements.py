@@ -7,6 +7,7 @@ from lxml import html as lh
 from .diary_tables import STONE_AND_POUNDS, parse_number
 from .entry_matching import DiaryLookupError
 from .mfp_web import (
+    ORIGIN,
     api_headers,
     api_url,
     get_document,
@@ -19,16 +20,42 @@ from .weight_units import account_weight_unit, convert_weight, normalize_weight_
 logger = logging.getLogger(__name__)
 
 
-def _post_weight(client, day: date, value: float) -> dict:
-    resp = client.session.post(
-        api_url(client, "measurements"),
-        json={"items": [{"type": "Weight", "value": value, "date": day.isoformat()}]},
-        headers=api_headers(
-            client, {"Accept": "application/json", "Content-Type": "application/json"}
-        ),
+# The website's own calls, copied from the browser's network tab: saving a
+# weigh-in is a PUT to an "upsert" route that names the unit and replaces the
+# date's weigh-in, and deleting one is a DELETE on its id. The v2 API this
+# replaced took a bare value as pounds and ignored a second POST for a date,
+# so a 74.5 kg weigh-in stayed at 33.8 kg.
+UPSERT_PATH = "api/services/incubator/measurements/upsert"
+DELETE_PATH = "api/user-measurements/measurements"
+UPSERT_UNIT = "kilograms"  # the unit the website sends; the only one seen working
+
+
+def _site_headers(client, extra: dict | None = None) -> dict:
+    return api_headers(
+        client,
+        {
+            "Accept": "application/json",
+            "Origin": ORIGIN,
+            "Referer": site_url(client, "measurements/edit"),
+            **(extra or {}),
+        },
     )
-    require_status(resp, "/v2/measurements", (200, 201))
-    return resp.json()["items"][0]
+
+
+def _upsert_weight(client, day: date, kilograms: float) -> None:
+    resp = client.session.put(
+        site_url(client, UPSERT_PATH),
+        json={
+            "item": {
+                "entry_date": day.isoformat(),
+                "unit": UPSERT_UNIT,
+                "value": kilograms,
+                "type": "weight",
+            }
+        },
+        headers=_site_headers(client, {"Content-Type": "application/json"}),
+    )
+    require_status(resp, "/measurements/upsert", (200, 201, 204))
 
 
 WEIGHT_TOLERANCE = 0.15  # MFP shows one decimal
@@ -44,45 +71,19 @@ def _saved_weight(client, day: date) -> float | None:
 
 def set_weight(client, day: date, value: float) -> dict:
     """Value is in the account's weight unit (unit_preferences.weight on the
-    MFP profile). The v2 API takes a bare value as pounds: that is how a
-    73.5 kg weigh-in logged through this tool was saved as 73.5 lb and showed
-    as 33.3 kg. So the weigh-in is checked twice:
-
-    1. the unit the API says it stored: if it differs from the account's, the
-       value is re-posted converted into it;
-    2. what MyFitnessPal then shows for the date, read back from the
-       measurements page: if it is the value taken as pounds, it is re-posted
-       converted to pounds; if it is still not the value asked for, this
-       raises instead of reporting a weigh-in that was not saved.
-
-    Re-logging a date replaces its weigh-in. Results are in the account's
-    unit. Without a profile unit the value is posted as given, unchecked."""
+    MFP profile). It is converted to kilograms and saved the way the website
+    saves it, with its unit named, which replaces any weigh-in already on that
+    date. The date is then read back: if it doesn't show the value, this
+    raises instead of reporting a weigh-in that was not saved. Without a
+    profile unit nothing is sent, since the number couldn't be interpreted."""
     account_unit = account_weight_unit(client)
-    item = _post_weight(client, day, value)
-    stored_unit = normalize_weight_unit(item.get("unit"))
-    if account_unit and stored_unit and stored_unit != account_unit:
-        item = _post_weight(
-            client, day, round(convert_weight(value, account_unit, stored_unit), 2)
-        )
-        stored_unit = normalize_weight_unit(item.get("unit"))
     if account_unit is None:
-        return {
-            "day": item["date"],
-            "weight": float(item["value"]),
-            "unit": stored_unit or item.get("unit"),
-            "verified": False,
-        }
-
+        raise WeightNotSaved(
+            "Couldn't read the weight unit from the MyFitnessPal profile, so "
+            f"{value} wasn't logged: it could be read in the wrong unit."
+        )
+    _upsert_weight(client, day, round(convert_weight(value, account_unit, "kg"), 2))
     saved = _saved_weight(client, day)
-    read_as_pounds = round(convert_weight(value, "lb", account_unit), 2)
-    if (
-        saved is not None
-        and account_unit != "lb"
-        and abs(saved - value) > WEIGHT_TOLERANCE
-        and abs(saved - read_as_pounds) <= WEIGHT_TOLERANCE
-    ):
-        _post_weight(client, day, round(convert_weight(value, account_unit, "lb"), 2))
-        saved = _saved_weight(client, day)
     if saved is None or abs(saved - value) > WEIGHT_TOLERANCE:
         shown = "nothing" if saved is None else f"{saved} {account_unit}"
         raise WeightNotSaved(
@@ -97,6 +98,19 @@ def set_weight(client, day: date, value: float) -> dict:
         "unit": account_unit,
         "verified": True,
     }
+
+
+def delete_weight(client, entry_id: str) -> None:
+    """Deletes one weigh-in by the id fitness_get_weight_entries lists."""
+    entry_id = str(entry_id).strip()
+    if not entry_id.isdigit():
+        raise ValueError(
+            "entry_id must be a weigh-in id as listed by fitness_get_weight_entries"
+        )
+    resp = client.session.delete(
+        site_url(client, f"{DELETE_PATH}/{entry_id}"), headers=_site_headers(client)
+    )
+    require_status(resp, "/user-measurements/measurements", (200, 204))
 
 
 TIMESTAMP_FIELDS = ("updated_at", "updatedAt", "created_at", "createdAt")

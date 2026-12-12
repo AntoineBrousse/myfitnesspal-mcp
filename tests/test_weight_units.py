@@ -99,126 +99,131 @@ def test_stone_text_is_read_as_pounds():
 
 
 class FakeMfpWeights:
-    """MFP as observed: a bare value POSTed to v2/measurements is stored in
-    the API's unit (pounds), while the account and its measurements page work
-    in kilograms. This is how a 73.5 kg weigh-in came back as 33.3."""
+    """MFP as captured from the website's network tab on 2026-12-12: a PUT to
+    the upsert route names its unit and replaces the date's weigh-in, and
+    GET v2/measurements lists weigh-ins in kilograms with their ids."""
 
-    def __init__(self, tags_unit=True):
-        self.stored_lb = {}
-        self.tags_unit = tags_unit  # whether the POST response names its unit
+    def __init__(self):
+        self.kg = {}
 
-    def post(self, calls):
-        item = calls[-1][2]["json"]["items"][0]
-        self.stored_lb[item["date"]] = float(item["value"])
-        echoed = {**item, "unit": "pounds"} if self.tags_unit else dict(item)
-        return _response({"items": [echoed]})
+    def upsert(self, calls):
+        item = calls[-1][2]["json"]["item"]
+        assert item["unit"] == "kilograms" and item["type"] == "weight"
+        self.kg[item["entry_date"]] = float(item["value"])
+        return _response({"item": item})
 
-    def page(self, calls):
-        items = [
-            {"date": day, "value": round(lb * KG_PER_LB, 1), "unit": "kg"}
-            for day, lb in sorted(self.stored_lb.items(), reverse=True)
-        ]
-        return _response(text=page(items))
+    def items(self, calls):
+        return _response(
+            {
+                "items": [
+                    {
+                        "id": str(1000 + i),
+                        "type": "Weight",
+                        "date": day,
+                        "value": round(kg, 1),
+                        "unit": "kilograms",
+                    }
+                    for i, (day, kg) in enumerate(sorted(self.kg.items()))
+                ]
+            }
+        )
 
 
-def _response(json_data=None, text=""):
+def _response(json_data=None, text="", status_code=200):
     from conftest import FakeResponse
 
-    return FakeResponse(json_data=json_data, text=text)
+    return FakeResponse(status_code=status_code, json_data=json_data, text=text)
 
 
 @pytest.fixture
 def mfp(client):
     fake = FakeMfpWeights()
-    client.session.route("POST", "v2/measurements", fake.post)
-    client.session.route("GET", "measurements/edit", fake.page)
+    client.session.route("PUT", "measurements/upsert", fake.upsert)
+    client.session.route("GET", "v2/measurements", fake.items)
     return fake
 
 
-def _posted(client):
+def _sent(client):
     return [
-        c[2]["json"]["items"][0]["value"]
-        for c in client.session.calls
-        if c[0] == "POST"
+        c[2]["json"]["item"]["value"] for c in client.session.calls if c[0] == "PUT"
     ]
 
 
-VERIFIED_73_5 = {"day": "2026-12-05", "weight": 73.5, "unit": "kg", "verified": True}
-
-
-def test_logging_73_5_kg_reads_back_73_5(client, mfp):
+def test_logging_74_5_kg_sends_kilograms_and_reads_back_74_5(client, mfp):
     client.weight_unit = "kg"
-    assert measurements.set_weight(client, DAY, 73.5) == VERIFIED_73_5
-    assert _posted(client) == [73.5, 162.04]  # re-posted in the API's pounds
-    assert measurements.weight_history(client, DAY, DAY) == {DAY: 73.5}
+    assert measurements.set_weight(client, DAY, 74.5) == {
+        "day": "2026-12-05",
+        "weight": 74.5,
+        "unit": "kg",
+        "verified": True,
+    }
+    assert _sent(client) == [74.5]
+    assert not [c for c in client.session.calls if c[0] == "POST"]
 
 
-def test_pounds_are_caught_on_read_back_when_the_api_names_no_unit(client):
-    # The POST response says nothing about units: only reading the date back
-    # shows 33.3 kg, i.e. 73.5 taken as pounds, which is then corrected.
-    fake = FakeMfpWeights(tags_unit=False)
-    client.session.route("POST", "v2/measurements", fake.post)
-    client.session.route("GET", "measurements/edit", fake.page)
+def test_logging_again_replaces_the_weigh_in(client, mfp):
+    # The bug of 2026-12-12: a second write for a date was ignored, so a wrong
+    # value could not be corrected. The upsert route replaces it.
     client.weight_unit = "kg"
-    assert measurements.set_weight(client, DAY, 73.5) == VERIFIED_73_5
-    assert _posted(client) == [73.5, 162.04]
+    mfp.kg["2026-12-05"] = 33.8
+    assert measurements.set_weight(client, DAY, 74.5)["weight"] == 74.5
+    assert measurements.weight_history(client, DAY, DAY) == {DAY: 74.5}
+
+
+def test_pound_accounts_are_sent_in_kilograms(client, mfp):
+    client.weight_unit = "lb"
+    result = measurements.set_weight(client, DAY, 164.24)
+    assert _sent(client) == [74.5]
+    assert result["unit"] == "lb" and result["verified"] is True
+    assert result["weight"] == pytest.approx(164.24, abs=0.15)
 
 
 def test_a_weigh_in_that_does_not_read_back_raises(client, make_response):
     client.weight_unit = "kg"
-    client.session.route(
-        "POST",
-        "v2/measurements",
-        make_response(json_data={"items": [{"value": 73.5, "date": "2026-12-05"}]}),
-    )
+    client.session.route("PUT", "measurements/upsert", make_response(json_data={}))
     client.session.route(
         "GET",
-        "measurements/edit",
-        make_response(text=page([{"date": "2026-12-05", "value": 71.0, "unit": "kg"}])),
+        "v2/measurements",
+        _api([{"type": "Weight", "date": "2026-12-05", "value": 33.8, "unit": "kg"}]),
     )
-    with pytest.raises(measurements.WeightNotSaved, match="shows 71.0 kg"):
-        measurements.set_weight(client, DAY, 73.5)
+    with pytest.raises(measurements.WeightNotSaved, match="shows 33.8 kg"):
+        measurements.set_weight(client, DAY, 74.5)
 
 
-def test_the_old_behaviour_was_the_33_3_bug(client, mfp):
-    client.weight_unit = None  # no profile unit: posted as given, unchecked
-    assert measurements.set_weight(client, DAY, 73.5)["verified"] is False
-    assert measurements.weight_history(client, DAY, DAY) == {DAY: 33.3}
-
-
-def test_no_second_post_when_the_api_unit_matches(client, make_response):
+def test_a_refused_write_raises(client, make_response):
     client.weight_unit = "kg"
     client.session.route(
-        "POST",
-        "v2/measurements",
-        make_response(
-            json_data={
-                "items": [
-                    {
-                        "type": "Weight",
-                        "value": 73.5,
-                        "date": "2026-12-05",
-                        "unit": "kg",
-                    }
-                ]
-            }
-        ),
+        "PUT", "measurements/upsert", make_response(status_code=403, json_data={})
     )
+    with pytest.raises(RuntimeError, match="HTTP 403"):
+        measurements.set_weight(client, DAY, 74.5)
+
+
+def test_nothing_is_sent_without_a_profile_unit(client, mfp):
+    client.weight_unit = None
+    with pytest.raises(measurements.WeightNotSaved, match="wasn't logged"):
+        measurements.set_weight(client, DAY, 74.5)
+    assert client.session.calls == []
+
+
+def test_delete_sends_the_websites_delete(client, make_response):
     client.session.route(
-        "GET",
-        "measurements/edit",
-        make_response(text=page([{"date": "2026-12-05", "value": 73.5, "unit": "kg"}])),
+        "DELETE", "user-measurements/measurements/", make_response(status_code=204)
     )
-    assert measurements.set_weight(client, DAY, 73.5) == VERIFIED_73_5
-    assert _posted(client) == [73.5]
+    measurements.delete_weight(client, "242880186494885")
+    [(method, url, _)] = client.session.calls
+    assert method == "DELETE"
+    assert url == (
+        "https://www.myfitnesspal.com/api/user-measurements/measurements/"
+        "242880186494885"
+    )
 
 
-def test_pound_accounts_are_not_converted(client, mfp):
-    client.weight_unit = "lb"
-    result = measurements.set_weight(client, DAY, 162.0)
-    assert result["unit"] == "lb" and result["verified"] is True
-    assert result["weight"] == pytest.approx(162.0, abs=0.15)
-    assert _posted(client) == [162.0]
+@pytest.mark.parametrize("bad", ["", "12a", "../v2/user", "1/2"])
+def test_delete_refuses_anything_but_an_id(client, bad):
+    with pytest.raises(ValueError, match="entry_id"):
+        measurements.delete_weight(client, bad)
+    assert client.session.calls == []
 
 
 def _doc(queries):

@@ -8,6 +8,15 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- `fitness_log_weight` saved a 74.5 kg weigh-in as 33.8 kg again on
+  2026-12-12. The v2 API it posted to takes a bare value as pounds, and the
+  earlier fix re-posted the value converted to pounds, which MyFitnessPal
+  ignored: a second write for a date doesn't replace the first there. The
+  tool now sends what the website sends, captured from the browser's network
+  tab: `PUT /api/services/incubator/measurements/upsert` with the unit named
+  (`kilograms`, the value converted from the profile's unit), which replaces
+  the date's weigh-in. The read-back check stays; without a profile unit
+  nothing is sent.
 - The remote OAuth server (`--http` with `MFP_PUBLIC_URL`) now runs the MCP
   transport stateless with JSON responses. Each request is answered and the
   connection closes, instead of streams that stayed open up to the Cloud Run
@@ -55,6 +64,8 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- `fitness_delete_weight` deletes one weigh-in by its id, with the request
+  the website uses (`DELETE /api/user-measurements/measurements/{id}`).
 - `fitness_get_weight_entries`: the raw weigh-ins for a date range, duplicates
   included, with each item's unit and which one is kept for its date.
 - Optional OAuth for remote HTTP deployments such as Cloud Run, so the

@@ -415,3 +415,45 @@ def test_bulk_export_sync_first_refreshes_the_requested_past_range(
         )
     )
     assert calls == [(datetime.date(2026, 7, 1), datetime.date(2026, 7, 3))]
+
+
+def test_delete_weight_tool_checks_the_id_then_updates_the_cache(
+    connected, local_store, make_response
+):
+    weigh_ins = [
+        {
+            "id": "111",
+            "type": "Weight",
+            "date": "2026-07-08",
+            "value": 33.8,
+            "unit": "kg",
+        }
+    ]
+
+    def listing(calls):
+        return make_response(json_data={"items": list(weigh_ins)})
+
+    def deleted(calls):
+        weigh_ins.clear()
+        return make_response(status_code=204)
+
+    connected.weight_unit = "kg"
+    connected.session.route("GET", "v2/measurements", listing)
+    connected.session.route("GET", "measurements/edit", make_response(text=""))
+    connected.session.route("DELETE", "user-measurements/measurements/111", deleted)
+    local_store.upsert_nutrition("2026-07-08", weight=33.8)
+
+    with pytest.raises(ValueError, match="No weigh-in 999"):
+        asyncio.run(server.fitness_delete_weight(entry_id="999", date="2026-07-08"))
+    assert not [c for c in connected.session.calls if c[0] == "DELETE"]
+
+    result = asyncio.run(
+        server.fitness_delete_weight(entry_id="111", date="2026-07-08")
+    )
+    assert result == {
+        "ok": True,
+        "deleted": "111",
+        "day": "2026-07-08",
+        "weight_now": None,
+    }
+    assert local_store.day_record("2026-07-08")["nutrition"]["weight"] is None

@@ -545,11 +545,11 @@ async def fitness_log_weight(
     """Log a weight measurement to MyFitnessPal.
 
     weight: in the account's weight unit, as set in the MyFitnessPal profile
-    (unit_preferences.weight, e.g. kg); the result's `unit` names it.
+    (unit_preferences.weight, e.g. kg); the result's `unit` names it. Pass the
+    number the user gives, never converted.
     The weigh-in is read back from MyFitnessPal after saving (`verified`); if
-    MFP took the number as pounds it is corrected, and if the date still
-    doesn't show the value this raises: never report it as saved then.
-    Logging twice for the same date updates that day's measurement.
+    the date doesn't show the value this raises: never report it as saved then.
+    Logging again for the same date replaces that day's weigh-in.
     date: YYYY-MM-DD (default: today).
     """
     day = parse_day(date)
@@ -558,6 +558,38 @@ async def fitness_log_weight(
         result = measurements.set_weight(client, day, weight)
         store.upsert_nutrition(day.isoformat(), weight=result["weight"])
         return {"ok": True, **result}
+
+    return await with_session(ctx, op)
+
+
+@tool(title="Delete weigh-in", annotations=CHANGES_MFP)
+async def fitness_delete_weight(entry_id: str, date: str, ctx: Context = None) -> dict:
+    """Delete one weigh-in from MyFitnessPal. Only when the user asks to
+    delete a weigh-in; to correct a value, fitness_log_weight replaces it.
+
+    entry_id: the weigh-in's `id` from fitness_get_weight_entries.
+    date: YYYY-MM-DD, the weigh-in's date; the id must belong to it.
+    Returns the weight MyFitnessPal shows for that date afterwards (null when
+    none is left).
+    """
+    day = parse_day(date)
+
+    def op(store, client):
+        entries = measurements.weight_entries(client, day, day)["entries"]
+        if not any(str(entry.get("id")) == str(entry_id) for entry in entries):
+            raise ValueError(
+                f"No weigh-in {entry_id} on {day.isoformat()}: call "
+                "fitness_get_weight_entries for that date to get its id."
+            )
+        measurements.delete_weight(client, entry_id)
+        remaining = measurements.weight_history(client, day, day).get(day)
+        store.upsert_nutrition(day.isoformat(), weight=remaining)
+        return {
+            "ok": True,
+            "deleted": str(entry_id),
+            "day": day.isoformat(),
+            "weight_now": remaining,
+        }
 
     return await with_session(ctx, op)
 
